@@ -154,6 +154,42 @@ fn index_text(record: &HttpRecord) -> String {
     text
 }
 
+fn index_text_from_detail(detail: &HttpDetail) -> String {
+    let mut text = format!(
+        "{} {} {}\n",
+        detail.summary.method, detail.summary.host, detail.summary.path
+    );
+    for (name, value) in detail
+        .request_headers
+        .iter()
+        .chain(&detail.response_headers)
+    {
+        text.push_str(name);
+        text.push_str(": ");
+        text.push_str(value);
+        text.push('\n');
+    }
+    for body in [&detail.request_body, &detail.response_body]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(body_text) = &body.text {
+            let end = body_text.len().min(INDEX_BODY_LIMIT);
+            text.push_str(&body_text[..end]);
+            text.push('\n');
+        } else if let Some(encoded) = &body.base64 {
+            if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(encoded) {
+                let slice = &bytes[..bytes.len().min(INDEX_BODY_LIMIT)];
+                if let Some(body_text) = as_text(slice) {
+                    text.push_str(body_text);
+                    text.push('\n');
+                }
+            }
+        }
+    }
+    text
+}
+
 fn summary_from_row(row: &Row<'_>) -> duckdb::Result<HttpSummary> {
     Ok(HttpSummary {
         id: row.get::<_, i64>(0)? as u64,
@@ -426,6 +462,34 @@ impl Store {
             request_body: self.load_body(request_body)?,
             response_body: self.load_body(response_body)?,
         }))
+    }
+
+    /// 打开存储时：把 DuckDB 里已有、全文索引还没提交的记录补进索引。
+    pub(crate) fn reconcile_http_index(&self) -> Result<()> {
+        let indexed = self.index.max_id().unwrap_or(0);
+        let ids: Vec<u64> = {
+            let conn = self.read.lock();
+            let mut statement = conn.prepare("SELECT id FROM http WHERE id > ? ORDER BY id")?;
+            let rows = statement.query_map(params![indexed as i64], |row| {
+                Ok(row.get::<_, i64>(0)? as u64)
+            })?;
+            rows.collect::<duckdb::Result<Vec<_>>>()?
+        };
+        if ids.is_empty() {
+            return Ok(());
+        }
+        tracing::warn!(
+            count = ids.len(),
+            after = indexed,
+            "全文索引落后于明文记录，正在补建"
+        );
+        for id in ids {
+            if let Some(detail) = self.get_http(id)? {
+                self.index.add(id, &index_text_from_detail(&detail))?;
+            }
+        }
+        self.index.commit()?;
+        Ok(())
     }
 
     fn delete_http_where(&self, predicate: &str, value: i64) -> Result<u64> {

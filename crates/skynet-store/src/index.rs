@@ -211,6 +211,17 @@ impl TextIndex {
         Ok(())
     }
 
+    /// 已提交索引里最大的记录编号；空索引返回 0。
+    pub fn max_id(&self) -> Result<u64> {
+        use tantivy::query::AllQuery;
+        let searcher = self.reader.searcher();
+        let top = searcher.search(
+            &AllQuery,
+            &TopDocs::with_limit(1).order_by_u64_field("id", Order::Desc),
+        )?;
+        Ok(top.first().and_then(|(id, _)| *id).unwrap_or(0))
+    }
+
     /// 把用户输入变成查询。空白分隔的各项之间是"与"；双引号里的内容作为一个短语。
     /// 一项被切成多个词时（`example.com`、中文）也按短语处理，即这些词必须相邻。
     ///

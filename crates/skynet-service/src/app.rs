@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::ptr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
@@ -89,18 +89,32 @@ pub fn restrict_to_admins(dir: &Path) -> Result<()> {
     }
 }
 
-/// 代理的输出先进队列，由专门的线程交给核心（写库可能慢，不能挡住转发）。
-struct ChannelSink(mpsc::Sender<ProxyEvent>);
+/// 代理输出队列的容量。满了就丢弃新事件并计数，不能让写库拖垮转发和内存。
+const CAPTURE_QUEUE_CAPACITY: usize = 4096;
+
+/// 代理的输出先进有界队列，由专门的线程交给核心（写库可能慢，不能挡住转发）。
+struct ChannelSink {
+    tx: mpsc::SyncSender<ProxyEvent>,
+    dropped: Arc<AtomicU64>,
+}
+
+impl ChannelSink {
+    fn try_push(&self, event: ProxyEvent) {
+        if self.tx.try_send(event).is_err() {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
 
 impl CaptureSink for ChannelSink {
     fn connection(&self, conn: &ConnInfo, mode: ConnMode) {
-        let _ = self.0.send(ProxyEvent::Connection(conn.clone(), mode));
+        self.try_push(ProxyEvent::Connection(conn.clone(), mode));
     }
     fn exchange(&self, conn: &ConnInfo, exchange: Exchange) {
-        let _ = self.0.send(ProxyEvent::Exchange(conn.clone(), Box::new(exchange)));
+        self.try_push(ProxyEvent::Exchange(conn.clone(), Box::new(exchange)));
     }
     fn bypassed(&self, _conn: &ConnInfo, host: &str, reason: BypassReason, detail: &str) {
-        let _ = self.0.send(ProxyEvent::Bypassed {
+        self.try_push(ProxyEvent::Bypassed {
             host: host.to_owned(),
             reason,
             detail: detail.to_owned(),
@@ -141,7 +155,8 @@ pub fn run(options: Options, wait: impl FnOnce(&tokio::runtime::Runtime)) -> Res
         move |family: u8, local_port: u16| core_slot.get()?.upgrade()?.query_redirect(family, local_port)
     };
 
-    let (proxy_events, proxy_queue) = mpsc::channel::<ProxyEvent>();
+    let (proxy_events, proxy_queue) = mpsc::sync_channel::<ProxyEvent>(CAPTURE_QUEUE_CAPACITY);
+    let capture_dropped = Arc::new(AtomicU64::new(0));
     let tls = TlsManager::new(
         &paths.ca,
         TlsDeps {
@@ -151,7 +166,10 @@ pub fn run(options: Options, wait: impl FnOnce(&tokio::runtime::Runtime)) -> Res
             upstream: Arc::new(skynet_proxy::platform_upstream_config),
             runtime: runtime.handle().clone(),
         },
-        Arc::new(ChannelSink(proxy_events)),
+        Arc::new(ChannelSink {
+            tx: proxy_events,
+            dropped: capture_dropped.clone(),
+        }),
     );
     let core = Core::new(
         paths,
@@ -182,38 +200,50 @@ pub fn run(options: Options, wait: impl FnOnce(&tokio::runtime::Runtime)) -> Res
     let capture_thread = {
         let core = core.clone();
         let stop = capture_stop.clone();
+        let dropped = capture_dropped;
         std::thread::Builder::new()
             .name("skynet-capture".into())
-            .spawn(move || loop {
-                let first = match proxy_queue.recv_timeout(Duration::from_millis(250)) {
-                    Ok(event) => event,
-                    Err(mpsc::RecvTimeoutError::Timeout) if stop.load(Ordering::SeqCst) => break,
-                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                };
-                let mut batch = vec![first];
-                while batch.len() < 256 {
-                    match proxy_queue.try_recv() {
-                        Ok(event) => batch.push(event),
-                        Err(_) => break,
+            .spawn(move || {
+                let report_drops = |core: &Core, dropped: &AtomicU64| {
+                    let count = dropped.swap(0, Ordering::Relaxed);
+                    if count > 0 {
+                        tracing::warn!(count, "明文捕获队列已满，丢弃了事件");
+                        core.note_capture_drops(count);
                     }
-                }
-                core.handle_proxy_events(batch);
-                // 停止之后不再等代理连接源源不断地送来新事件（监听任务 abort 后
-                // 已建立的转发仍可能继续跑）：再非阻塞地掏空队列就退出。
-                if stop.load(Ordering::SeqCst) {
-                    let mut rest = Vec::new();
-                    while rest.len() < 1024 {
+                };
+                loop {
+                    report_drops(&core, &dropped);
+                    let first = match proxy_queue.recv_timeout(Duration::from_millis(250)) {
+                        Ok(event) => event,
+                        Err(mpsc::RecvTimeoutError::Timeout) if stop.load(Ordering::SeqCst) => break,
+                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    };
+                    let mut batch = vec![first];
+                    while batch.len() < 256 {
                         match proxy_queue.try_recv() {
-                            Ok(event) => rest.push(event),
+                            Ok(event) => batch.push(event),
                             Err(_) => break,
                         }
                     }
-                    if !rest.is_empty() {
-                        core.handle_proxy_events(rest);
+                    core.handle_proxy_events(batch);
+                    // 停止之后不再等代理连接源源不断地送来新事件（监听任务 abort 后
+                    // 已建立的转发仍可能继续跑）：再非阻塞地掏空队列就退出。
+                    if stop.load(Ordering::SeqCst) {
+                        let mut rest = Vec::new();
+                        while rest.len() < 1024 {
+                            match proxy_queue.try_recv() {
+                                Ok(event) => rest.push(event),
+                                Err(_) => break,
+                            }
+                        }
+                        if !rest.is_empty() {
+                            core.handle_proxy_events(rest);
+                        }
+                        break;
                     }
-                    break;
                 }
+                report_drops(&core, &dropped);
             })
             .context("创建线程失败")?
     };

@@ -533,16 +533,22 @@ impl ProcessInspector {
                 .spawn(move || {
                     for path in receiver {
                         let key = path.to_lowercase();
-                        let pending = apps
-                            .lock()
-                            .get(&key)
-                            .is_some_and(|cached| cached.info.sha256.is_none());
-                        if !pending {
+                        // 记下开始哈希时缓存里的文件戳：算完之后若文件已被替换，绝不能把旧哈希写到新条目上。
+                        let expected_stamp = {
+                            let apps = apps.lock();
+                            match apps.get(&key) {
+                                Some(cached) if cached.info.sha256.is_none() => cached.stamp,
+                                _ => continue,
+                            }
+                        };
+                        let hash = sha256_of(&path);
+                        if file_stamp(&path) != expected_stamp {
                             continue;
                         }
-                        let hash = sha256_of(&path);
                         if let Some(cached) = apps.lock().get_mut(&key) {
-                            cached.info.sha256 = hash;
+                            if cached.stamp == expected_stamp && cached.info.sha256.is_none() {
+                                cached.info.sha256 = hash;
+                            }
                         }
                     }
                 })

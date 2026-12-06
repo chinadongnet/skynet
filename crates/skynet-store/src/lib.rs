@@ -88,7 +88,7 @@ impl Store {
         let blobs = blobs::BlobStore::open(dir.join("blobs"))?;
         let index = index::TextIndex::open(&dir.join("index"))?;
 
-        Ok(Store {
+        let store = Store {
             dir,
             write: Mutex::new(write),
             read: Mutex::new(read),
@@ -97,7 +97,10 @@ impl Store {
             index,
             next_flow_id: AtomicU64::new(max_flow_id as u64 + 1),
             next_http_id: AtomicU64::new(max_http_id as u64 + 1),
-        })
+        };
+        // 上次崩溃可能让 DuckDB 里已有记录、Tantivy 还没提交：把缺口补上。
+        store.reconcile_http_index()?;
+        Ok(store)
     }
 
     pub fn dir(&self) -> &Path {
@@ -165,7 +168,8 @@ impl Store {
 
         let cap = settings.plaintext_max_mb.saturating_mul(1024 * 1024);
         if cap > 0 {
-            while self.blobs.total_bytes() > cap {
+            // 上限按“正文文件 + 全文索引”合计：空正文的请求也会占索引和元数据空间。
+            while self.plaintext_bytes() > cap {
                 let removed = self.delete_oldest_http_fraction()?;
                 if removed == 0 {
                     break;
@@ -178,6 +182,10 @@ impl Store {
         self.flush()?;
         self.write.lock().execute_batch("CHECKPOINT")?;
         Ok(report)
+    }
+
+    fn plaintext_bytes(&self) -> u64 {
+        self.blobs.total_bytes() + util::dir_size(&self.dir.join("index"))
     }
 }
 

@@ -478,6 +478,13 @@ impl Core {
         let _ = self.hub.send(Arc::new(push));
     }
 
+    /// 明文捕获队列满了丢弃的事件：界面按"事件丢失"提示数据可能不完整。
+    pub fn note_capture_drops(&self, count: u64) {
+        if count > 0 {
+            self.push(Push::EventsLost { count });
+        }
+    }
+
     fn backend(&self) -> Arc<dyn Backend> {
         self.backend.read().clone()
     }
@@ -616,6 +623,14 @@ impl Core {
             Event::Lost { count, .. } => {
                 tracing::warn!(count, "驱动事件队列溢出");
                 self.push(Push::EventsLost { count });
+                // 关闭事件可能也丢了，驱动不会再补发：把本地还挂着的流全部按此刻结束落盘，
+                // 免得它们永远停在“活动”里，历史记录也写不进去。
+                let now = now_ms();
+                let mut state = self.state.lock();
+                let flows: Vec<ActiveFlow> = state.flows.drain().map(|(_, flow)| flow).collect();
+                for flow in flows {
+                    self.finish_flow(&mut state, flow, now);
+                }
             }
             Event::Unknown { event_type } => tracing::debug!(event_type, "忽略未知类型的事件"),
         }
@@ -1036,66 +1051,9 @@ impl Core {
         outcome: PromptOutcome,
         now: i64,
     ) {
-        let backend = self.backend();
-        for request in &prompt.requests {
-            state.request_to_prompt.remove(&request.request_id);
-            backend.set_verdict(proto::Verdict {
-                request_id: request.request_id,
-                verdict: if allow {
-                    proto::VERDICT_ALLOW
-                } else {
-                    proto::VERDICT_BLOCK
-                },
-                cache_scope: proto::CACHE_NONE,
-                reserved: 0,
-                cache_ttl_ms: 0,
-            });
-            if allow {
-                state.memos.insert(
-                    request.key,
-                    Memo {
-                        at: now,
-                        action: FlowAction::Allowed,
-                        rule_id,
-                        remote: request.remote,
-                        host: request
-                            .host
-                            .clone()
-                            .or_else(|| prompt.info.remote_host.clone()),
-                    },
-                );
-            }
-        }
-        let info = &prompt.info;
-        if !allow {
-            for request in &prompt.requests {
-                let local_ip = info.local_ip.parse().unwrap_or(match request.remote {
-                    SocketAddr::V4(_) => IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
-                    SocketAddr::V6(_) => IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED),
-                });
-                let endpoints = endpoints(
-                    info.protocol_number,
-                    match info.direction {
-                        Direction::Outbound => proto::DIR_OUT,
-                        Direction::Inbound => proto::DIR_IN,
-                    },
-                    SocketAddr::new(local_ip, info.local_port),
-                    request.remote,
-                );
-                self.record_blocked(
-                    state,
-                    now,
-                    info.pid,
-                    info.app.clone(),
-                    &endpoints,
-                    request.remote,
-                    request
-                        .host
-                        .clone()
-                        .or_else(|| info.remote_host.clone()),
-                    rule_id,
-                );
-            }
+        let info = prompt.info.clone();
+        for request in prompt.requests {
+            self.settle_request(state, &info, request, allow, rule_id, now);
         }
         self.push(Push::PromptResolved(PromptResolved {
             prompt_id: info.prompt_id,
@@ -1105,39 +1063,136 @@ impl Core {
     }
 
     /// 规则变了：看看还在等的询问里有没有现在能直接决定的。
+    /// 同一个询问上挂着多条连接时，按各自的远端分别判定；仍需询问的留下。
     fn reevaluate_prompts(&self, state: &mut State, now: i64) {
         let ids: Vec<u64> = state.prompts.keys().copied().collect();
         for id in ids {
-            let decision = {
-                let prompt = &state.prompts[&id];
-                let info = &prompt.info;
-                state.rules.peek(
+            let Some(mut prompt) = state.prompts.remove(&id) else {
+                continue;
+            };
+            let mut remaining = Vec::new();
+            let mut settled_allow = 0u32;
+            let mut settled_block = 0u32;
+            for request in prompt.requests.drain(..) {
+                let host = request
+                    .host
+                    .as_deref()
+                    .or(prompt.info.remote_host.as_deref());
+                let decision = state.rules.peek(
                     &facts_of(
-                        &info.app,
-                        info.direction,
-                        info.protocol,
-                        prompt.remote,
-                        info.remote_host.as_deref(),
+                        &prompt.info.app,
+                        prompt.info.direction,
+                        prompt.info.protocol,
+                        request.remote,
+                        host,
                     ),
                     now,
-                )
-            };
-            if decision.verdict == Verdict::Ask {
-                continue;
+                );
+                match decision.verdict {
+                    Verdict::Ask => remaining.push(request),
+                    Verdict::Allow | Verdict::Block => {
+                        if let Some(rule_id) = decision.rule_id {
+                            state.rules.record_hit(rule_id, now);
+                        }
+                        let allow = decision.verdict == Verdict::Allow;
+                        if allow {
+                            settled_allow += 1;
+                        } else {
+                            settled_block += 1;
+                        }
+                        self.settle_request(
+                            state,
+                            &prompt.info,
+                            request,
+                            allow,
+                            decision.rule_id,
+                            now,
+                        );
+                    }
+                }
             }
-            let prompt = state.prompts.remove(&id).expect("刚刚还在");
-            if let Some(rule_id) = decision.rule_id {
-                state.rules.record_hit(rule_id, now);
+            if remaining.is_empty() {
+                if settled_allow + settled_block > 0 {
+                    self.push(Push::PromptResolved(PromptResolved {
+                        prompt_id: prompt.info.prompt_id,
+                        allowed: settled_block == 0,
+                        reason: PromptOutcome::Rule,
+                    }));
+                }
+            } else {
+                if let Some(first) = remaining.first() {
+                    prompt.remote = first.remote;
+                }
+                prompt.requests = remaining;
+                state.prompts.insert(id, prompt);
             }
-            self.finish_prompt(
-                state,
-                prompt,
-                decision.verdict == Verdict::Allow,
-                decision.rule_id,
-                PromptOutcome::Rule,
-                now,
-            );
         }
+    }
+
+    /// 了结询问上的一条连接：发决定、记 memo 或拒绝记录，不推送询问结果。
+    fn settle_request(
+        &self,
+        state: &mut State,
+        info: &PromptInfo,
+        request: PromptRequest,
+        allow: bool,
+        rule_id: Option<u64>,
+        now: i64,
+    ) {
+        state.request_to_prompt.remove(&request.request_id);
+        self.backend().set_verdict(proto::Verdict {
+            request_id: request.request_id,
+            verdict: if allow {
+                proto::VERDICT_ALLOW
+            } else {
+                proto::VERDICT_BLOCK
+            },
+            cache_scope: proto::CACHE_NONE,
+            reserved: 0,
+            cache_ttl_ms: 0,
+        });
+        if allow {
+            state.memos.insert(
+                request.key,
+                Memo {
+                    at: now,
+                    action: FlowAction::Allowed,
+                    rule_id,
+                    remote: request.remote,
+                    host: request
+                        .host
+                        .clone()
+                        .or_else(|| info.remote_host.clone()),
+                },
+            );
+            return;
+        }
+        let local_ip = info.local_ip.parse().unwrap_or(match request.remote {
+            SocketAddr::V4(_) => IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
+            SocketAddr::V6(_) => IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED),
+        });
+        let endpoints = endpoints(
+            info.protocol_number,
+            match info.direction {
+                Direction::Outbound => proto::DIR_OUT,
+                Direction::Inbound => proto::DIR_IN,
+            },
+            SocketAddr::new(local_ip, info.local_port),
+            request.remote,
+        );
+        self.record_blocked(
+            state,
+            now,
+            info.pid,
+            info.app.clone(),
+            &endpoints,
+            request.remote,
+            request
+                .host
+                .clone()
+                .or_else(|| info.remote_host.clone()),
+            rule_id,
+        );
     }
 
     /// 规则集有变化之后的统一处理。
