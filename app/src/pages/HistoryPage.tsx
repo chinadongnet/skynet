@@ -220,7 +220,18 @@ export function HistoryPage() {
     if (groupBy === 'app') setAppText(row.key);
     else if (groupBy === 'host') setFilters({ ...NO_FILTERS, host: row.key });
     else if (groupBy === 'remote_ip') setFilters({ ...NO_FILTERS, remote_ip: row.key });
-    else setFilters({ ...NO_FILTERS, remote_port: row.key });
+    else if (groupBy === 'remote_port') {
+      // 统计键是 `tcp/443` 这种形式，要拆开才能填协议和端口过滤。
+      const slash = row.key.lastIndexOf('/');
+      const protocol = slash >= 0 ? row.key.slice(0, slash) : '';
+      const port = slash >= 0 ? row.key.slice(slash + 1) : row.key;
+      const known = protocol === 'tcp' || protocol === 'udp' || protocol === 'icmp' || protocol === 'other';
+      setFilters({
+        ...NO_FILTERS,
+        remote_port: port,
+        protocol: known ? protocol : '',
+      });
+    }
     setTab('records');
   };
 

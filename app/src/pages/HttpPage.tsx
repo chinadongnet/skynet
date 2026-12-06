@@ -465,6 +465,8 @@ export function HttpPage() {
 
   /** 这次查询的时间上界，以及已经从服务取了多少行（不含实时追加的）。 */
   const cursor = useRef({ anchor: 0, fetched: 0, sequence: 0 });
+  /** 首屏/刷新查询进行中时，实时捕获先攒着，避免被 setRows(page.rows) 冲掉。 */
+  const snapshotGate = useRef<{ loading: boolean; hold: HttpSummary[] }>({ loading: false, hold: [] });
   const appliedRef = useRef(applied);
   appliedRef.current = applied;
   const liveRef = useRef(live);
@@ -476,25 +478,45 @@ export function HttpPage() {
     if (!more) {
       state.anchor = Date.now();
       state.fetched = 0;
+      snapshotGate.current = { loading: true, hold: [] };
     }
     setLoading(true);
     try {
       const page = await api.queryHttp({ ...toQuery(appliedRef.current, state.anchor), limit: PAGE_SIZE, offset: state.fetched });
       if (sequence !== state.sequence) return;
       state.fetched += page.rows.length;
-      setTotal(page.total);
       setError(undefined);
       if (more) {
+        setTotal(page.total);
         setRows((current) => {
           const known = new Set(current.map((row) => row.id));
           return [...current, ...page.rows.filter((row) => !known.has(row.id))];
         });
       } else {
-        setRows(page.rows);
-        setWaiting(0);
+        const held = snapshotGate.current.hold;
+        snapshotGate.current = { loading: false, hold: [] };
+        const current = appliedRef.current;
+        const known = new Set(page.rows.map((row) => row.id));
+        // 查询用 to=anchor，期间到达且时间戳更晚的捕获不会进快照；合并回来并补上总数。
+        const extras =
+          liveRef.current && current.text.trim() === ''
+            ? held
+                .filter((row) => row.ts > state.anchor && matchesLocally(current, row) && !known.has(row.id))
+                .reverse()
+            : [];
+        if (!(liveRef.current && current.text.trim() === '') && held.length > 0) {
+          setWaiting(held.length);
+        } else {
+          setWaiting(0);
+        }
+        setTotal(page.total + extras.length);
+        setRows([...extras, ...page.rows].slice(0, MAX_ROWS));
       }
     } catch (failure) {
-      if (sequence === state.sequence) setError(failure);
+      if (sequence === state.sequence) {
+        snapshotGate.current.loading = false;
+        setError(failure);
+      }
     } finally {
       if (sequence === state.sequence) setLoading(false);
     }
@@ -518,6 +540,10 @@ export function HttpPage() {
       if (buffer.length === 0) return;
       const batch = buffer;
       buffer = [];
+      if (snapshotGate.current.loading) {
+        snapshotGate.current.hold.push(...batch);
+        return;
+      }
       const current = appliedRef.current;
       // 全文检索的条件只有服务能判断；这时不追加，只提示有新记录。
       if (!liveRef.current || current.text.trim() !== '') {
