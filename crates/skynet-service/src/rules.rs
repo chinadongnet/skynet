@@ -45,6 +45,8 @@ pub struct Decision {
     /// 同样的程序、方向、协议、远端地址和端口，换一个域名可能得到不同的结果。
     /// 这样的决定不能交给驱动按地址缓存。
     pub host_sensitive: bool,
+    /// 结果依赖文件哈希或签名者。驱动缓存只认路径，同路径换二进制会误用旧裁决。
+    pub identity_sensitive: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -331,20 +333,10 @@ impl Compiled {
         self.rule.enabled && self.rule.expires_at.is_none_or(|expires| expires > now)
     }
 
-    /// 除域名以外的条件是否都满足。
-    fn matches_except_host(&self, facts: &Facts<'_>) -> bool {
+    /// 除域名、签名者和哈希以外的条件是否都满足（路径、方向、协议、地址、端口）。
+    fn matches_except_host_and_identity(&self, facts: &Facts<'_>) -> bool {
         if let Some(app) = &self.app {
             if !app.matches(facts.app_path) {
-                return false;
-            }
-        }
-        if let Some(publisher) = &self.publisher {
-            if facts.publisher.map(str::to_lowercase).as_deref() != Some(publisher.as_str()) {
-                return false;
-            }
-        }
-        if let Some(hash) = &self.sha256 {
-            if !facts.sha256.is_some_and(|actual| actual.eq_ignore_ascii_case(hash)) {
                 return false;
             }
         }
@@ -363,6 +355,25 @@ impl Compiled {
             }
         }
         true
+    }
+
+    fn matches_identity(&self, facts: &Facts<'_>) -> bool {
+        if let Some(publisher) = &self.publisher {
+            if facts.publisher.map(str::to_lowercase).as_deref() != Some(publisher.as_str()) {
+                return false;
+            }
+        }
+        if let Some(hash) = &self.sha256 {
+            if !facts.sha256.is_some_and(|actual| actual.eq_ignore_ascii_case(hash)) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// 除域名以外的条件是否都满足。
+    fn matches_except_host(&self, facts: &Facts<'_>) -> bool {
+        self.matches_except_host_and_identity(facts) && self.matches_identity(facts)
     }
 
     fn matches_host(&self, facts: &Facts<'_>) -> bool {
@@ -600,9 +611,17 @@ impl RuleEngine {
 
     fn evaluate(&self, facts: &Facts<'_>, now: i64) -> (Decision, Option<usize>) {
         let mut host_sensitive = false;
+        let mut identity_sensitive = false;
         let mut winner = None;
         for (index, compiled) in self.rules.iter().enumerate() {
-            if !compiled.live(now) || !compiled.matches_except_host(facts) {
+            if !compiled.live(now) || !compiled.matches_except_host_and_identity(facts) {
+                continue;
+            }
+            // 同路径换二进制后，带哈希/签名者的规则可能突然适用或不再适用。
+            if compiled.publisher.is_some() || compiled.sha256.is_some() {
+                identity_sensitive = true;
+            }
+            if !compiled.matches_identity(facts) {
                 continue;
             }
             if compiled.host.is_some() {
@@ -623,12 +642,14 @@ impl RuleEngine {
                     },
                     rule_id: Some(rule.id),
                     host_sensitive,
+                    identity_sensitive,
                 }
             }
             None => Decision {
                 verdict: Verdict::Ask,
                 rule_id: None,
                 host_sensitive,
+                identity_sensitive,
             },
         };
         (decision, winner)
@@ -897,6 +918,40 @@ mod tests {
     }
 
     #[test]
+    fn identity_rules_make_nearby_path_decisions_uncacheable() {
+        let mut engine = RuleEngine::in_memory();
+        let allow_path = engine
+            .save_rule(
+                Rule {
+                    app_path: Some(CHROME.into()),
+                    ..rule("放行路径", RuleAction::Allow)
+                },
+                0,
+            )
+            .unwrap();
+        engine
+            .save_rule(
+                Rule {
+                    app_path: Some(CHROME.into()),
+                    sha256: Some("cd".repeat(32)),
+                    ..rule("只放行特定哈希", RuleAction::Block)
+                },
+                0,
+            )
+            .unwrap();
+
+        let hash = "ab".repeat(32);
+        let mut current = facts(CHROME, "1.2.3.4", 443, None);
+        current.sha256 = Some(&hash);
+        let decision = engine.peek(&current, 1);
+        assert_eq!(decision.rule_id, Some(allow_path.id));
+        assert!(
+            decision.identity_sensitive,
+            "同路径换二进制后哈希规则可能突然命中，不能按路径缓存"
+        );
+    }
+
+    #[test]
     fn conditions_all_have_to_hold() {
         let mut engine = RuleEngine::in_memory();
         let saved = engine
@@ -920,7 +975,9 @@ mod tests {
         let mut matching = facts(CHROME, "203.0.113.7", 443, None);
         matching.publisher = Some("EXAMPLE corp");
         matching.sha256 = Some(&hash);
-        assert_eq!(engine.peek(&matching, 1).rule_id, Some(saved.id));
+        let decision = engine.peek(&matching, 1);
+        assert_eq!(decision.rule_id, Some(saved.id));
+        assert!(decision.identity_sensitive, "依赖哈希/签名者的决定不能按路径缓存");
 
         let mut wrong = matching.clone();
         wrong.publisher = None;

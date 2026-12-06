@@ -821,7 +821,7 @@ impl Core {
         cache_key: CacheKey,
         decision: Decision,
     ) {
-        let cache_scope = if decision.host_sensitive {
+        let cache_scope = if decision.host_sensitive || decision.identity_sensitive {
             proto::CACHE_NONE
         } else {
             proto::CACHE_EXACT

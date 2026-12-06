@@ -117,7 +117,10 @@ impl Store {
     }
 
     /// 把全文索引里还没提交的内容落盘，并让它对检索可见。
+    ///
+    /// 与明文批量写入共用 `http_lock`：避免定时提交把尚未落库的文档先提交进索引。
     pub fn flush(&self) -> Result<()> {
+        let _guard = self.http_lock.lock();
         self.index.commit()
     }
 
@@ -193,6 +196,7 @@ impl Store {
 
 impl Drop for Store {
     fn drop(&mut self) {
+        let _guard = self.http_lock.lock();
         if let Err(error) = self.index.commit() {
             tracing::warn!(%error, "关闭时提交全文索引失败");
         }

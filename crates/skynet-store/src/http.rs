@@ -274,7 +274,7 @@ impl Store {
     /// 批量写入明文记录，返回带编号的摘要（顺序与输入一致）。
     ///
     /// `redact` 为真时，敏感头的值在落盘和建索引之前就被替换掉，原值不会出现在任何文件里。
-    /// 新记录要等 [`Store::flush`] 之后才能被全文检索到。
+    /// 行写入并 `appender.flush` 成功后才提交全文索引，避免崩溃后留下无对应行的索引文档。
     pub fn insert_http(&self, records: Vec<HttpRecord>, redact: bool) -> Result<Vec<HttpSummary>> {
         if records.is_empty() {
             return Ok(Vec::new());
@@ -283,6 +283,7 @@ impl Store {
         let conn = self.write.lock();
         let mut appender = conn.appender("http")?;
         let mut summaries = Vec::with_capacity(records.len());
+        let mut pending_index = Vec::with_capacity(records.len());
 
         for mut record in records {
             if redact {
@@ -296,6 +297,7 @@ impl Store {
             let request = self.store_body(&record.request_body)?;
             let response = self.store_body(&record.response_body)?;
             let content_type = content_type(&record);
+            let text = index_text(&record);
 
             appender.append_row(params![
                 id as i64,
@@ -327,7 +329,7 @@ impl Store {
                 response.truncated,
             ])?;
 
-            self.index.add(id, &index_text(&record))?;
+            pending_index.push((id, text));
 
             summaries.push(HttpSummary {
                 id,
@@ -349,6 +351,11 @@ impl Store {
             });
         }
         appender.flush()?;
+        // 数据库行已经持久：现在才把文档交给索引，并立刻提交，避免定时 flush 抢跑。
+        for (id, text) in &pending_index {
+            self.index.add(*id, text)?;
+        }
+        self.index.commit()?;
         Ok(summaries)
     }
 
@@ -468,6 +475,7 @@ impl Store {
 
     /// 打开存储时：把 DuckDB 里已有、全文索引还没提交的记录补进索引。
     pub(crate) fn reconcile_http_index(&self) -> Result<()> {
+        let _guard = self.http_lock.lock();
         let indexed = self.index.max_id().unwrap_or(0);
         let ids: Vec<u64> = {
             let conn = self.read.lock();

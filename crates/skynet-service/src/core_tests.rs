@@ -597,6 +597,11 @@ fn hash_rules_make_the_resolver_compute_hashes() {
     let verdicts = harness.backend.take_verdicts();
     assert_eq!(verdicts.len(), 1, "有哈希规则时，判定前必须先拿到文件哈希");
     assert_eq!(verdicts[0].verdict, proto::VERDICT_ALLOW);
+    assert_eq!(
+        verdicts[0].cache_scope,
+        proto::CACHE_NONE,
+        "哈希相关裁决不能按路径交给驱动缓存"
+    );
 }
 
 // ---------------------------------------------------------------------------
