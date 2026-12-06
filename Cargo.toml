@@ -1,0 +1,51 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/skynet-proto",
+    "crates/skynet-ipc",
+    "crates/skynet-store",
+    "crates/skynet-proxy",
+    "crates/skynet-service",
+]
+# 界面的 Tauri 后端有自己独立的工作区（app/src-tauri），不放进这里：
+# 它依赖 WebView2 和一大批界面相关的包，和服务端分开编译互不拖累。
+exclude = ["app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.88"
+
+[workspace.dependencies]
+skynet-proto = { path = "crates/skynet-proto" }
+skynet-ipc = { path = "crates/skynet-ipc" }
+skynet-store = { path = "crates/skynet-store" }
+skynet-proxy = { path = "crates/skynet-proxy" }
+
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal"] }
+parking_lot = "0.12"
+bytes = "1"
+sha2 = "0.10"
+hex = "0.4"
+base64 = "0.22"
+zstd = "0.13"
+tempfile = "3"
+windows-sys = "0.61"
+
+# DuckDB 是从 C++ 源码编译的。带调试信息时一份构建产物有 8 GB 多，而且不同的特性组合
+# 各占一份；我们不会去单步调试它的内部，所以关掉。
+[profile.dev.package.libduckdb-sys]
+debug = false
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = "debuginfo"

@@ -1,0 +1,43 @@
+# Rust
+/target/
+**/target/
+Cargo.lock.bak
+
+# Frontend / Tauri
+/app/node_modules/
+/app/dist/
+/app/src-tauri/target/
+/app/src-tauri/gen/schemas/
+
+# Driver build outputs and NuGet packages
+/driver/build/
+/driver/packages/
+
+# Packaged release artifacts (rebuild with scripts/package.ps1)
+/dist/
+
+# IDE / OS
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Local env and secrets (never commit)
+.env
+.env.*
+!.env.example
+!.env.mock
+*.pfx
+*.p12
+*.key
+credentials.txt
+**/MEMORY.DMP
+**/Minidump/
+
+# Logs and local data
+*.log
+*.tmp

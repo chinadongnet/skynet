@@ -1,0 +1,23 @@
+[package]
+name = "skynet-store"
+description = "Skynet 的连接记录、明文记录存储与检索（DuckDB + Parquet + Tantivy）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+skynet-ipc.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+parking_lot.workspace = true
+sha2.workspace = true
+hex.workspace = true
+base64.workspace = true
+zstd.workspace = true
+duckdb = { version = "1.20001", features = ["bundled", "parquet"] }
+tantivy = "0.27"
+
+[dev-dependencies]
+tempfile.workspace = true

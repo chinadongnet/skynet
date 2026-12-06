@@ -1,0 +1,10 @@
+[package]
+name = "skynet-ipc"
+description = "Skynet 服务与界面之间的数据模型和命名管道消息格式"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

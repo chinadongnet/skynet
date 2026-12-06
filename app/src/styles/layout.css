@@ -1,0 +1,396 @@
+/* 外壳：侧栏、顶栏、横幅、页面容器。 */
+
+.shell {
+  display: grid;
+  grid-template-columns: 204px minmax(0, 1fr);
+  height: 100%;
+}
+
+/* ---- 侧栏（两种主题下都是深色） ------------------------------------------ */
+
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  background: var(--sidebar-bg);
+  color: var(--sidebar-text);
+  padding: 14px 10px 12px;
+  min-height: 0;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 8px 16px;
+}
+
+.brand-name {
+  color: #fff;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1.2;
+}
+
+.brand-sub {
+  font-size: 11.5px;
+  color: var(--sidebar-text);
+  opacity: 0.8;
+}
+
+.nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+}
+
+.nav-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 7px;
+  color: var(--sidebar-text);
+  font-size: 13.5px;
+}
+
+.nav-item:hover {
+  background: var(--sidebar-hover);
+  color: #fff;
+  text-decoration: none;
+}
+
+.nav-item-on,
+.nav-item-on:hover {
+  background: var(--sidebar-active);
+  color: #fff;
+  font-weight: 600;
+}
+
+.nav-item span:first-of-type {
+  flex: 1;
+}
+
+.nav-count {
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: var(--warn-solid);
+  color: #1c1300;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 20px;
+  text-align: center;
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.55;
+  }
+}
+
+.sidebar-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 6px 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.theme-switch {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.theme-option {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 22px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--sidebar-text);
+}
+
+.theme-option:hover {
+  color: #fff;
+}
+
+.theme-option-on {
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+}
+
+.sidebar-version {
+  font-size: 11px;
+  opacity: 0.7;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---- 顶栏 ---------------------------------------------------------------- */
+
+.main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex: none;
+  height: 48px;
+  padding: 0 16px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.topbar h1 {
+  font-size: 15.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.topbar-spacer {
+  flex: 1;
+}
+
+.indicator {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.indicator-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.indicator-ok {
+  background: var(--ok-solid);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok-solid) 22%, transparent);
+}
+
+.indicator-danger {
+  background: var(--danger-solid);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger-solid) 22%, transparent);
+}
+
+.indicator-warn {
+  background: var(--warn-solid);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn-solid) 22%, transparent);
+}
+
+.indicator-off {
+  background: var(--border-strong);
+}
+
+.indicator-label {
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.indicator-value {
+  font-weight: 600;
+  font-size: 12.5px;
+}
+
+.mode-switch {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding-left: 16px;
+  border-left: 1px solid var(--border);
+}
+
+.mode-warning {
+  display: inline-flex;
+  color: var(--warn);
+  cursor: help;
+}
+
+/* 模拟数据的标记：故意做得显眼，免得把假数据当成真实流量。 */
+.mock-badge-wrap {
+  position: relative;
+}
+
+.mock-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 11px;
+  border: 1px dashed var(--warn-solid);
+  border-radius: 13px;
+  background: repeating-linear-gradient(-45deg, var(--warn-soft), var(--warn-soft) 8px, transparent 8px, transparent 16px);
+  color: var(--warn);
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.mock-panel {
+  position: absolute;
+  top: 34px;
+  left: 0;
+  z-index: 50;
+  width: 330px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-l);
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
+}
+
+.mock-panel-title {
+  font-weight: 700;
+}
+
+.mock-panel-note {
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.mock-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.mock-actions {
+  display: flex;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+/* ---- 横幅 ---------------------------------------------------------------- */
+
+.banners {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+}
+
+.banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 16px;
+  border-bottom: 1px solid transparent;
+  line-height: 1.5;
+}
+
+.banner-icon {
+  display: inline-flex;
+  flex: none;
+}
+
+.banner-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.banner-text b {
+  margin-right: 4px;
+}
+
+.banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.banner-danger {
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger-solid) 30%, transparent);
+  color: var(--danger);
+}
+
+.banner-warn {
+  background: var(--warn-soft);
+  border-color: color-mix(in srgb, var(--warn-solid) 30%, transparent);
+  color: var(--warn);
+}
+
+.banner-info {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.banner-pending {
+  background: var(--warn-solid);
+  color: #1c1300;
+  font-size: 13.5px;
+  animation: pending-flash 1.4s ease-in-out infinite;
+}
+
+@keyframes pending-flash {
+  50% {
+    background: color-mix(in srgb, var(--warn-solid) 78%, #fff);
+  }
+}
+
+/* ---- 页面容器 ------------------------------------------------------------ */
+
+.page {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.page-body {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
+
+.page-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 16px 14px;
+}
+
+.page-scroll {
+  overflow: auto;
+}
+
+.page-narrow {
+  width: 100%;
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.page-narrow > .card {
+  flex: none;
+}
