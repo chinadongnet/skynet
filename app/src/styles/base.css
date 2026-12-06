@@ -1,0 +1,279 @@
+/* 基础：配色、字体、全局元素。浅色和深色两套变量，由 html[data-theme] 切换（见 lib/theme.ts）。 */
+
+:root {
+  --font-sans: 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', system-ui, sans-serif;
+  --font-mono: 'Cascadia Mono', 'Cascadia Code', Consolas, 'Microsoft YaHei UI', monospace;
+  --radius-s: 4px;
+  --radius-m: 6px;
+  --radius-l: 10px;
+  --row-h: 30px;
+
+  color-scheme: light;
+  --bg: #f2f3f7;
+  --surface: #ffffff;
+  --surface-2: #f6f7fa;
+  --surface-3: #eceef3;
+  --hover: rgba(22, 30, 62, 0.05);
+  --selected: #e6e9ff;
+  --border: #e1e4eb;
+  --border-strong: #c9ced9;
+  --text: #161a26;
+  --text-2: #505a6d;
+  --text-3: #8189a0;
+
+  --accent: #4753d6;
+  --accent-hover: #3944bd;
+  --accent-soft: #eaecfe;
+  --accent-text: #3a45c2;
+  --on-accent: #ffffff;
+
+  --ok: #157a3b;
+  --ok-solid: #1a8f46;
+  --ok-soft: #e1f5e8;
+  --danger: #c0262b;
+  --danger-solid: #cf2e33;
+  --danger-soft: #fde7e7;
+  --warn: #9a5505;
+  --warn-solid: #d98a0a;
+  --warn-soft: #fdf0d4;
+  --info: #4d586b;
+  --info-soft: #e8ebf1;
+
+  --chart-in: #4f5bdc;
+  --chart-out: #18a3a3;
+  --chart-flows: #8a63d2;
+
+  --sidebar-bg: #171a2c;
+  --sidebar-text: #b9bfd6;
+  --sidebar-text-strong: #ffffff;
+  --sidebar-hover: rgba(255, 255, 255, 0.07);
+  --sidebar-active: rgba(127, 139, 255, 0.24);
+
+  --shadow-pop: 0 10px 34px rgba(16, 20, 44, 0.16), 0 2px 6px rgba(16, 20, 44, 0.08);
+  --backdrop: rgba(17, 20, 38, 0.46);
+
+  --tok-key: #6b3fb5;
+  --tok-string: #1d7a45;
+  --tok-number: #b3510a;
+  --tok-literal: #3a45c2;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #0e1015;
+  --surface: #161920;
+  --surface-2: #1b1f28;
+  --surface-3: #232834;
+  --hover: rgba(255, 255, 255, 0.05);
+  --selected: #262c55;
+  --border: #272c38;
+  --border-strong: #3a4152;
+  --text: #e6e8ee;
+  --text-2: #a3abbb;
+  --text-3: #6e778a;
+
+  --accent: #7f8bff;
+  --accent-hover: #96a0ff;
+  --accent-soft: #22274a;
+  --accent-text: #a8b0ff;
+  --on-accent: #0c0f26;
+
+  --ok: #4fd784;
+  --ok-solid: #2fae62;
+  --ok-soft: rgba(79, 215, 132, 0.13);
+  --danger: #ff7272;
+  --danger-solid: #e04a4a;
+  --danger-soft: rgba(255, 114, 114, 0.14);
+  --warn: #f5bb4a;
+  --warn-solid: #e39b17;
+  --warn-soft: rgba(245, 187, 74, 0.14);
+  --info: #9ca6b9;
+  --info-soft: rgba(156, 166, 185, 0.13);
+
+  --chart-in: #7f8bff;
+  --chart-out: #35c9c0;
+  --chart-flows: #b08cf5;
+
+  --sidebar-bg: #0a0c12;
+  --sidebar-text: #9aa2b8;
+  --sidebar-hover: rgba(255, 255, 255, 0.06);
+  --sidebar-active: rgba(127, 139, 255, 0.2);
+
+  --shadow-pop: 0 12px 40px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4);
+  --backdrop: rgba(0, 0, 0, 0.6);
+
+  --tok-key: #c4a2ff;
+  --tok-string: #7fdc9f;
+  --tok-number: #f3b26a;
+  --tok-literal: #a8b0ff;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+h1,
+h2,
+h3,
+p,
+ul,
+ol {
+  margin: 0;
+  padding: 0;
+}
+
+ul,
+ol {
+  list-style: none;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+a {
+  color: var(--accent-text);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+b {
+  font-weight: 600;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+/* 滚动条：细一点，颜色跟着主题走。 */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  /* Cascadia Mono 的常规字重在小字号下偏粗；它是可变字体，可以取一个略细的字重。 */
+  font-weight: 350;
+}
+
+.muted {
+  color: var(--text-3);
+}
+
+.text-ok {
+  color: var(--ok);
+}
+
+.text-danger {
+  color: var(--danger);
+}
+
+.text-warn {
+  color: var(--warn);
+}
+
+.text-accent {
+  color: var(--accent-text);
+}
+
+.break {
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.rotated {
+  transform: rotate(-90deg);
+}
+
+.spin {
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+
+.swatch {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  margin: 0 4px 0 10px;
+}
+
+.swatch-in {
+  background: var(--chart-in);
+}
+
+.swatch-out {
+  background: var(--chart-out);
+}
+
+.swatch-flows {
+  background: var(--chart-flows);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

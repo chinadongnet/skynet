@@ -1,0 +1,7 @@
+# 把 C/C++ 运行库静态链接进可执行文件。
+#
+# 默认的动态链接需要目标机器上装有 VC++ 运行库（VCRUNTIME140.dll、MSVCP140.dll 等），
+# 刚装好系统的虚拟机里通常没有，服务和界面会在启动时直接报"找不到 DLL"。
+# 这个文件在仓库根目录，app/src-tauri 那个独立的工作区也会用到它。
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

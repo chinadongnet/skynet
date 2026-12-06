@@ -1,0 +1,28 @@
+[package]
+name = "skynet-app"
+version = "0.1.0"
+description = "Skynet 防火墙的桌面界面（Tauri 后端：把服务的命名管道转接给前端）"
+edition = "2021"
+rust-version = "1.88"
+license = "MIT"
+publish = false
+
+# 独立的工作区：根工作区已经 exclude 了 app，这里再声明一个空的 [workspace]，
+# 这样界面有自己的 target 目录和 Cargo.lock，不会和服务端的构建抢锁。
+# relay/ 是这个目录下的路径依赖，会自动成为本工作区的成员。
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde_json = "1"
+skynet-ipc = { path = "../../crates/skynet-ipc" }
+skynet-relay = { path = "relay" }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 4
+strip = "debuginfo"

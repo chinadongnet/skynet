@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Skynet 图标：深色圆角底，一面盾，盾里是一个被三条连线环绕的节点。原创绘制。 -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1b2140"/>
+      <stop offset="1" stop-color="#0b0e1c"/>
+    </linearGradient>
+    <linearGradient id="shield" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#9aa5ff"/>
+      <stop offset="1" stop-color="#5661e6"/>
+    </linearGradient>
+    <linearGradient id="inner" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#232a52"/>
+      <stop offset="1" stop-color="#141831"/>
+    </linearGradient>
+  </defs>
+  <rect x="48" y="48" width="928" height="928" rx="208" fill="url(#bg)"/>
+  <path d="M512 172 L800 276 V512 C800 688 680 808 512 868 C344 808 224 688 224 512 V276 Z" fill="url(#shield)"/>
+  <path d="M512 236 L740 318 V512 C740 652 648 750 512 802 C376 750 284 652 284 512 V318 Z" fill="url(#inner)"/>
+  <g stroke="#9aa5ff" stroke-width="26" stroke-linecap="round">
+    <line x1="512" y1="512" x2="512" y2="352"/>
+    <line x1="512" y1="512" x2="388" y2="604"/>
+    <line x1="512" y1="512" x2="636" y2="604"/>
+  </g>
+  <circle cx="512" cy="352" r="44" fill="#e8ebff"/>
+  <circle cx="388" cy="604" r="44" fill="#e8ebff"/>
+  <circle cx="636" cy="604" r="44" fill="#e8ebff"/>
+  <circle cx="512" cy="512" r="66" fill="#4ade80"/>
+  <circle cx="512" cy="512" r="66" fill="none" stroke="#141831" stroke-width="14"/>
+</svg>

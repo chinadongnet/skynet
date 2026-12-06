@@ -1,0 +1,42 @@
+[package]
+name = "skynet-proxy"
+description = "Skynet 的 TLS 解密代理：本机根证书管理、透明代理、HTTP/1.1 与 HTTP/2 被动解析"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+skynet-proto.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+parking_lot.workspace = true
+bytes.workspace = true
+sha2.workspace = true
+hex.workspace = true
+zstd.workspace = true
+tokio.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12", "logging"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12", "logging"] }
+rustls-platform-verifier = "0.7"
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "aws_lc_rs", "x509-parser"] }
+x509-parser = "0.18"
+base64.workspace = true
+time = "0.3"
+httparse = "1"
+socket2 = "0.6"
+fluke-hpack = "0.3"
+flate2 = "1"
+brotli = "8"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinSock",
+    "Win32_Security_Cryptography",
+    "Win32_System_IO",
+] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
