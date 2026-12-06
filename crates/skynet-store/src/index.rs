@@ -222,6 +222,18 @@ impl TextIndex {
         Ok(top.first().and_then(|(id, _)| *id).unwrap_or(0))
     }
 
+    /// 已提交索引里的全部记录编号（用于启动时清掉库里已不存在的孤儿文档）。
+    pub fn all_ids(&self) -> Result<Vec<u64>> {
+        use tantivy::query::AllQuery;
+        let searcher = self.reader.searcher();
+        let limit = searcher.num_docs().max(1) as usize;
+        let hits = searcher.search(
+            &AllQuery,
+            &TopDocs::with_limit(limit).order_by_u64_field("id", Order::Desc),
+        )?;
+        Ok(hits.into_iter().filter_map(|(id, _)| id).collect())
+    }
+
     /// 把用户输入变成查询。空白分隔的各项之间是"与"；双引号里的内容作为一个短语。
     /// 一项被切成多个词时（`example.com`、中文）也按短语处理，即这些词必须相邻。
     ///

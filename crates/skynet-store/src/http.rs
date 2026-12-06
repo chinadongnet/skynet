@@ -476,28 +476,30 @@ impl Store {
     /// 打开存储时：把 DuckDB 里已有、全文索引还没提交的记录补进索引。
     pub(crate) fn reconcile_http_index(&self) -> Result<()> {
         let _guard = self.http_lock.lock();
-        let indexed = self.index.max_id().unwrap_or(0);
-        let ids: Vec<u64> = {
+        let db_ids: HashSet<u64> = {
             let conn = self.read.lock();
-            let mut statement = conn.prepare("SELECT id FROM http WHERE id > ? ORDER BY id")?;
-            let rows = statement.query_map(params![indexed as i64], |row| {
-                Ok(row.get::<_, i64>(0)? as u64)
-            })?;
-            rows.collect::<duckdb::Result<Vec<_>>>()?
+            let mut statement = conn.prepare("SELECT id FROM http")?;
+            let rows = statement.query_map([], |row| Ok(row.get::<_, i64>(0)? as u64))?;
+            rows.collect::<duckdb::Result<HashSet<_>>>()?
         };
-        if ids.is_empty() {
-            return Ok(());
-        }
-        tracing::warn!(
-            count = ids.len(),
-            after = indexed,
-            "全文索引落后于明文记录，正在补建"
-        );
-        for id in ids {
-            if let Some(detail) = self.get_http(id)? {
-                self.index.add(id, &index_text_from_detail(&detail))?;
+        let index_ids: HashSet<u64> = self.index.all_ids()?.into_iter().collect();
+
+        let missing: Vec<u64> = db_ids.difference(&index_ids).copied().collect();
+        if !missing.is_empty() {
+            tracing::warn!(count = missing.len(), "全文索引落后于明文记录，正在补建");
+            for id in missing {
+                if let Some(detail) = self.get_http(id)? {
+                    self.index.add(id, &index_text_from_detail(&detail))?;
+                }
             }
         }
+
+        let orphans: Vec<u64> = index_ids.difference(&db_ids).copied().collect();
+        if !orphans.is_empty() {
+            tracing::warn!(count = orphans.len(), "清除全文索引中已无对应明文记录的文档");
+            self.index.delete(&orphans);
+        }
+
         self.index.commit()?;
         Ok(())
     }

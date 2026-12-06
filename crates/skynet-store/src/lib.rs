@@ -87,6 +87,10 @@ impl Store {
         let read = write.try_clone()?;
         let blobs = blobs::BlobStore::open(dir.join("blobs"))?;
         let index = index::TextIndex::open(&dir.join("index"))?;
+        // 删除已提交、索引提交前崩溃时，表里可能已经空了但索引仍占着旧编号：
+        // 编号水位取库和索引的较大值，避免新记录撞上孤儿文档。
+        let index_max = index.max_id().unwrap_or(0);
+        let next_http = (max_http_id as u64).max(index_max).saturating_add(1);
 
         let store = Store {
             dir,
@@ -96,9 +100,9 @@ impl Store {
             blobs,
             index,
             next_flow_id: AtomicU64::new(max_flow_id as u64 + 1),
-            next_http_id: AtomicU64::new(max_http_id as u64 + 1),
+            next_http_id: AtomicU64::new(next_http),
         };
-        // 上次崩溃可能让 DuckDB 里已有记录、Tantivy 还没提交：把缺口补上。
+        // 补上库有索引无的缺口，并清掉库已删除、索引还留着的孤儿文档。
         store.reconcile_http_index()?;
         Ok(store)
     }

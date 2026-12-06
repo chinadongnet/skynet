@@ -247,9 +247,10 @@ struct PromptKey {
     port: u16,
 }
 
-/// 挂在同一个询问上的一条连接：各自保留自己的远端，免得同域名多 IP 时记错。
+/// 挂在同一个询问上的一条连接：各自保留进程、本端和远端，免得同域名多 IP / 多进程时记错。
 struct PromptRequest {
     request_id: u64,
+    pid: u32,
     key: ConnKey,
     remote: SocketAddr,
     host: Option<String>,
@@ -758,6 +759,7 @@ impl Core {
                                 .requests
                                 .push(PromptRequest {
                                     request_id: event.request_id,
+                                    pid,
                                     key,
                                     remote,
                                     host: host.clone(),
@@ -798,6 +800,7 @@ impl Core {
                                 remote,
                                 requests: vec![PromptRequest {
                                     request_id: event.request_id,
+                                    pid,
                                     key,
                                     remote,
                                     host,
@@ -1199,23 +1202,19 @@ impl Core {
             );
             return;
         }
-        let local_ip = info.local_ip.parse().unwrap_or(match request.remote {
-            SocketAddr::V4(_) => IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
-            SocketAddr::V6(_) => IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED),
-        });
         let endpoints = endpoints(
             info.protocol_number,
             match info.direction {
                 Direction::Outbound => proto::DIR_OUT,
                 Direction::Inbound => proto::DIR_IN,
             },
-            SocketAddr::new(local_ip, info.local_port),
+            request.key.local,
             request.remote,
         );
         self.record_blocked(
             state,
             now,
-            info.pid,
+            request.pid,
             info.app.clone(),
             &endpoints,
             request.remote,

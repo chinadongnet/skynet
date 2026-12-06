@@ -184,11 +184,21 @@ pub(crate) fn tcp_out(local: &str, remote: &str) -> proto::Endpoints {
 }
 
 fn connect(action: u8, request_id: u64, app: &str, endpoints: proto::Endpoints) -> Event {
+    connect_pid(action, request_id, 100, app, endpoints)
+}
+
+fn connect_pid(
+    action: u8,
+    request_id: u64,
+    process_id: u32,
+    app: &str,
+    endpoints: proto::Endpoints,
+) -> Event {
     Event::Connect(ConnectEvent {
         timestamp: 0,
         flags: 0,
         request_id,
-        process_id: 100,
+        process_id: u64::from(process_id),
         app_hash: proto::hash_app_id(app),
         endpoints,
         original_remote: None,
@@ -735,6 +745,46 @@ fn grouped_prompts_keep_each_connection_remote_address() {
             .collect::<Vec<_>>(),
         ["93.184.216.34", "93.184.216.35"],
         "每条连接保留自己的远端地址"
+    );
+}
+
+#[test]
+fn grouped_denials_keep_each_connection_pid_and_local_endpoint() {
+    let mut harness = Harness::new(block_mode());
+    harness.core.handle_event(dns_event("api.example.com", [93, 184, 216, 34]));
+    harness.core.handle_event(dns_event("api.example.com", [93, 184, 216, 35]));
+    let first = tcp_out("192.168.1.5:50000", "93.184.216.34:443");
+    let second = tcp_out("192.168.1.5:50001", "93.184.216.35:443");
+
+    harness
+        .core
+        .handle_event(connect_pid(proto::ACTION_PENDING, 54, 111, BROWSER, first));
+    harness
+        .core
+        .handle_event(connect_pid(proto::ACTION_PENDING, 55, 222, BROWSER, second));
+    let prompts = prompt_of(&harness.drain());
+    assert_eq!(prompts.len(), 1);
+
+    harness
+        .core
+        .resolve_prompt(PromptAnswer {
+            prompt_id: prompts[0].prompt_id,
+            allow: false,
+            duration: RememberDuration::Once,
+            scope: RememberScope::App,
+        })
+        .unwrap();
+
+    let mut blocked = harness.stored_flows();
+    blocked.sort_by_key(|flow| flow.pid);
+    assert_eq!(blocked.len(), 2);
+    assert_eq!(
+        (blocked[0].pid, blocked[0].local_port, blocked[0].remote_ip.as_str()),
+        (111, 50000, "93.184.216.34")
+    );
+    assert_eq!(
+        (blocked[1].pid, blocked[1].local_port, blocked[1].remote_ip.as_str()),
+        (222, 50001, "93.184.216.35")
     );
 }
 

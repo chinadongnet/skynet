@@ -622,6 +622,40 @@ fn http_records_bodies_search_and_redaction() {
 }
 
 #[test]
+fn reopen_purges_orphan_index_docs_and_skips_their_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let store = Store::open(dir.path()).unwrap();
+        let mut record = http(DAY0, "orphan.example.com", "/gone");
+        record.response_body = body(b"unique-orphan-token-xyz");
+        store.insert_http(vec![record], true).unwrap();
+    }
+    // 模拟：数据库里的删除已经持久，索引提交还没跟上。
+    {
+        let conn = duckdb::Connection::open(dir.path().join("skynet.duckdb")).unwrap();
+        conn.execute("DELETE FROM http", []).unwrap();
+    }
+
+    let store = Store::open(dir.path()).unwrap();
+    assert_eq!(store.query_http(&HttpQuery::default()).unwrap().total, 0);
+    assert_eq!(
+        store
+            .query_http(&HttpQuery {
+                text: Some("unique-orphan-token-xyz".into()),
+                ..Default::default()
+            })
+            .unwrap()
+            .total,
+        0,
+        "孤儿索引文档应当在打开时清掉"
+    );
+    let next = store
+        .insert_http(vec![http(DAY0 + 1000, "fresh.example.com", "/")], true)
+        .unwrap();
+    assert!(next[0].id > 1, "编号应跳过已占用过的水位，避免撞上旧索引");
+}
+
+#[test]
 fn redaction_can_be_turned_off() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
