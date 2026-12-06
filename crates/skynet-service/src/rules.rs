@@ -680,12 +680,14 @@ impl RuleEngine {
     }
 
     /// 有改动时写盘。只在本次运行期间有效的规则不写。
+    /// 写失败时保持 dirty，好让定时和关机时的持久化再试一次。
     pub fn persist(&mut self) -> Result<()> {
         if !self.dirty {
             return Ok(());
         }
-        self.dirty = false;
         let Some(path) = &self.path else {
+            // 没有落盘位置（测试用的内存引擎）：改动不必再记。
+            self.dirty = false;
             return Ok(());
         };
         let file = RuleFile {
@@ -696,7 +698,9 @@ impl RuleEngine {
                 .filter(|rule| !rule.session_only)
                 .collect(),
         };
-        crate::util::write_json_atomic(path, &file)
+        crate::util::write_json_atomic(path, &file)?;
+        self.dirty = false;
+        Ok(())
     }
 }
 
@@ -1075,6 +1079,30 @@ mod tests {
             Err(RuleError::NotFound)
         );
         assert_eq!(engine.delete(4242), Err(RuleError::NotFound));
+    }
+
+    #[test]
+    fn persist_keeps_dirty_when_writing_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rules.json");
+        let mut engine = RuleEngine::load(&path).unwrap();
+        engine
+            .save_rule(
+                Rule {
+                    app_path: Some(CHROME.into()),
+                    ..rule("temp", RuleAction::Allow)
+                },
+                1,
+            )
+            .unwrap();
+        // 把目标路径变成一个目录，原子写入必然失败。
+        std::fs::create_dir_all(&path).unwrap();
+        assert!(engine.persist().is_err());
+        // 清掉挡路的目录后再试，应当还能写成功（dirty 没被清掉）。
+        std::fs::remove_dir_all(&path).unwrap();
+        engine.persist().unwrap();
+        let reloaded = RuleEngine::load(&path).unwrap();
+        assert!(reloaded.list().iter().any(|rule| rule.name == "temp"));
     }
 
     #[test]

@@ -5,7 +5,16 @@ import { errorMessage } from '../lib/format';
 import { createStore } from '../lib/store';
 import { flowStore } from './flows';
 import { noteEventsLost, toast } from './notices';
-import { addPrompt, dropAllPrompts, promptResolved, replacePrompts } from './prompts';
+import {
+  addPrompt,
+  beginPromptSync,
+  bufferPromptPush,
+  cancelPromptSync,
+  dropAllPrompts,
+  endPromptSync,
+  promptResolved,
+  replacePrompts,
+} from './prompts';
 
 export interface ConnectionInfo extends ConnectionState {
   /** 用的是哪种通道；还没初始化完时为 null。 */
@@ -43,10 +52,11 @@ function dispatchPush(push: Push): void {
       flowStore.enqueue(push);
       break;
     case 'prompt':
-      addPrompt(push.data);
-      break;
     case 'prompt_resolved':
-      promptResolved(push.data);
+      // 重新同步期间先攒着，等快照到位再放进去，避免 list_prompts 和推送打架。
+      if (bufferPromptPush(push)) break;
+      if (push.event === 'prompt') addPrompt(push.data);
+      else promptResolved(push.data);
       break;
     case 'status_changed':
       statusStore.set(push.data);
@@ -71,6 +81,7 @@ let syncGeneration = 0;
 export async function resync(): Promise<void> {
   const generation = ++syncGeneration;
   flowStore.beginSync();
+  const promptGeneration = beginPromptSync();
   try {
     const [status, settings, flows, prompts] = await Promise.all([
       api.getStatus(),
@@ -78,14 +89,22 @@ export async function resync(): Promise<void> {
       api.listActiveFlows(),
       api.listPrompts(),
     ]);
-    if (generation !== syncGeneration) return;
+    if (generation !== syncGeneration) {
+      cancelPromptSync(promptGeneration);
+      return;
+    }
     statusStore.set(status);
     settingsStore.set(settings);
     flowStore.applySnapshot(flows);
     replacePrompts(prompts);
+    endPromptSync(promptGeneration);
   } catch (error) {
-    if (generation !== syncGeneration) return;
+    if (generation !== syncGeneration) {
+      cancelPromptSync(promptGeneration);
+      return;
+    }
     flowStore.endSync();
+    cancelPromptSync(promptGeneration);
     if (connectionStore.get().connected) {
       toast('error', `读取服务状态失败：${errorMessage(error)}`);
     }

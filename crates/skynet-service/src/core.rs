@@ -223,8 +223,9 @@ struct ActiveFlow {
     /// 出站方向开头的字节，用来找 SNI / Host。
     head: Vec<u8>,
     head_done: bool,
-    /// 被重定向到解密代理的 TCP 流，记下本地端口以便和代理的记录对上。
-    redirected_port: Option<u16>,
+    /// 被重定向到解密代理的 TCP 流，记下（是否 IPv4，本地端口）以便和代理的记录对上。
+    /// 必须带地址族：IPv4 与 IPv6 可能共用同一个端口号。
+    redirected_key: Option<(bool, u16)>,
 }
 
 /// 驱动缓存里的一个决定是哪条规则做的。
@@ -246,12 +247,20 @@ struct PromptKey {
     port: u16,
 }
 
+/// 挂在同一个询问上的一条连接：各自保留自己的远端，免得同域名多 IP 时记错。
+struct PromptRequest {
+    request_id: u64,
+    key: ConnKey,
+    remote: SocketAddr,
+    host: Option<String>,
+}
+
 struct Prompt {
     info: PromptInfo,
     key: PromptKey,
     remote: SocketAddr,
-    /// 挂在这个询问上的所有连接：驱动的请求号和连接本身。
-    requests: Vec<(u64, ConnKey)>,
+    /// 挂在这个询问上的所有连接。
+    requests: Vec<PromptRequest>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -268,8 +277,8 @@ struct State {
     names: NameCache,
     /// 以驱动的流编号为键。
     flows: HashMap<u64, ActiveFlow>,
-    /// 被重定向的流：本地端口 → 驱动的流编号。
-    redirected: HashMap<u16, u64>,
+    /// 被重定向的流：（是否 IPv4，本地端口）→ 驱动的流编号。
+    redirected: HashMap<(bool, u16), u64>,
     memos: HashMap<ConnKey, Memo>,
     prompts: BTreeMap<u64, Prompt>,
     request_to_prompt: HashMap<u64, u64>,
@@ -722,7 +731,12 @@ impl Core {
                                 .get_mut(&prompt_id)
                                 .expect("刚刚找到的")
                                 .requests
-                                .push((event.request_id, key));
+                                .push(PromptRequest {
+                                    request_id: event.request_id,
+                                    key,
+                                    remote,
+                                    host: host.clone(),
+                                });
                             state.request_to_prompt.insert(event.request_id, prompt_id);
                             return;
                         }
@@ -747,7 +761,7 @@ impl Core {
                             local_port: event.endpoints.local_port,
                             remote_ip: remote.ip().to_string(),
                             remote_port: remote.port(),
-                            remote_host: host,
+                            remote_host: host.clone(),
                         };
                         let mut state = self.state.lock();
                         state.request_to_prompt.insert(event.request_id, prompt_id);
@@ -757,7 +771,12 @@ impl Core {
                                 info: info.clone(),
                                 key: prompt_key,
                                 remote,
-                                requests: vec![(event.request_id, key)],
+                                requests: vec![PromptRequest {
+                                    request_id: event.request_id,
+                                    key,
+                                    remote,
+                                    host,
+                                }],
                             },
                         );
                         self.push(Push::Prompt(info));
@@ -885,11 +904,14 @@ impl Core {
             rule_id,
         );
 
-        let redirected_port = (event.flags & proto::EVF_REDIRECTED != 0
+        let redirected_key = (event.flags & proto::EVF_REDIRECTED != 0
             && event.endpoints.protocol == proto::IPPROTO_TCP)
-            .then_some(event.endpoints.local_port);
-        if let Some(port) = redirected_port {
-            state.redirected.insert(port, event.flow_id);
+            .then_some((
+                event.endpoints.local().is_ipv4(),
+                event.endpoints.local_port,
+            ));
+        if let Some(key) = redirected_key {
+            state.redirected.insert(key, event.flow_id);
         }
         self.push(Push::FlowOpened(info.clone()));
         state.flows.insert(
@@ -900,14 +922,14 @@ impl Core {
                 // 只有出站 TCP 流才会有首部数据。
                 head_done: event.endpoints.protocol != proto::IPPROTO_TCP
                     || event.endpoints.direction != proto::DIR_OUT,
-                redirected_port,
+                redirected_key,
             },
         );
     }
 
     fn finish_flow(&self, state: &mut State, mut flow: ActiveFlow, ended_at: i64) {
-        if let Some(port) = flow.redirected_port {
-            state.redirected.remove(&port);
+        if let Some(key) = flow.redirected_key {
+            state.redirected.remove(&key);
         }
         flow.info.state = FlowState::Closed;
         flow.info.ended_at = Some(ended_at.max(flow.info.started_at));
@@ -994,7 +1016,7 @@ impl Core {
             return;
         };
         // 这一个请求驱动已经处理了，不用再发决定；同一个询问上其余的请求跟着一起了结。
-        prompt.requests.retain(|(id, _)| *id != request_id);
+        prompt.requests.retain(|request| request.request_id != request_id);
         let allowed = verdict == proto::VERDICT_ALLOW;
         let outcome = match reason {
             proto::RESOLVE_DISCONNECT => PromptOutcome::Disconnected,
@@ -1015,10 +1037,10 @@ impl Core {
         now: i64,
     ) {
         let backend = self.backend();
-        for (request_id, key) in &prompt.requests {
-            state.request_to_prompt.remove(request_id);
+        for request in &prompt.requests {
+            state.request_to_prompt.remove(&request.request_id);
             backend.set_verdict(proto::Verdict {
-                request_id: *request_id,
+                request_id: request.request_id,
                 verdict: if allow {
                     proto::VERDICT_ALLOW
                 } else {
@@ -1030,42 +1052,50 @@ impl Core {
             });
             if allow {
                 state.memos.insert(
-                    *key,
+                    request.key,
                     Memo {
                         at: now,
                         action: FlowAction::Allowed,
                         rule_id,
-                        remote: prompt.remote,
-                        host: prompt.info.remote_host.clone(),
+                        remote: request.remote,
+                        host: request
+                            .host
+                            .clone()
+                            .or_else(|| prompt.info.remote_host.clone()),
                     },
                 );
             }
         }
         let info = &prompt.info;
         if !allow {
-            let local_ip = info.local_ip.parse().unwrap_or(match prompt.remote {
-                SocketAddr::V4(_) => IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
-                SocketAddr::V6(_) => IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED),
-            });
-            let endpoints = endpoints(
-                info.protocol_number,
-                match info.direction {
-                    Direction::Outbound => proto::DIR_OUT,
-                    Direction::Inbound => proto::DIR_IN,
-                },
-                SocketAddr::new(local_ip, info.local_port),
-                prompt.remote,
-            );
-            self.record_blocked(
-                state,
-                now,
-                info.pid,
-                info.app.clone(),
-                &endpoints,
-                prompt.remote,
-                info.remote_host.clone(),
-                rule_id,
-            );
+            for request in &prompt.requests {
+                let local_ip = info.local_ip.parse().unwrap_or(match request.remote {
+                    SocketAddr::V4(_) => IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
+                    SocketAddr::V6(_) => IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED),
+                });
+                let endpoints = endpoints(
+                    info.protocol_number,
+                    match info.direction {
+                        Direction::Outbound => proto::DIR_OUT,
+                        Direction::Inbound => proto::DIR_IN,
+                    },
+                    SocketAddr::new(local_ip, info.local_port),
+                    request.remote,
+                );
+                self.record_blocked(
+                    state,
+                    now,
+                    info.pid,
+                    info.app.clone(),
+                    &endpoints,
+                    request.remote,
+                    request
+                        .host
+                        .clone()
+                        .or_else(|| info.remote_host.clone()),
+                    rule_id,
+                );
+            }
         }
         self.push(Push::PromptResolved(PromptResolved {
             prompt_id: info.prompt_id,
@@ -1184,9 +1214,10 @@ impl Core {
         }
     }
 
-    /// 代理的一条连接对应的流：靠程序那一侧的本地端口对上。
+    /// 代理的一条连接对应的流：靠程序那一侧的地址族和本地端口对上。
     fn flow_of<'a>(state: &'a mut State, conn: &ConnInfo) -> Option<&'a mut ActiveFlow> {
-        let flow_id = *state.redirected.get(&conn.client.port())?;
+        let key = (conn.client.is_ipv4(), conn.client.port());
+        let flow_id = *state.redirected.get(&key)?;
         state.flows.get_mut(&flow_id)
     }
 

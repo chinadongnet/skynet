@@ -199,6 +199,21 @@ pub fn run(options: Options, wait: impl FnOnce(&tokio::runtime::Runtime)) -> Res
                     }
                 }
                 core.handle_proxy_events(batch);
+                // 停止之后不再等代理连接源源不断地送来新事件（监听任务 abort 后
+                // 已建立的转发仍可能继续跑）：再非阻塞地掏空队列就退出。
+                if stop.load(Ordering::SeqCst) {
+                    let mut rest = Vec::new();
+                    while rest.len() < 1024 {
+                        match proxy_queue.try_recv() {
+                            Ok(event) => rest.push(event),
+                            Err(_) => break,
+                        }
+                    }
+                    if !rest.is_empty() {
+                        core.handle_proxy_events(rest);
+                    }
+                    break;
+                }
             })
             .context("创建线程失败")?
     };

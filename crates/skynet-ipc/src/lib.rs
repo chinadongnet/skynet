@@ -22,7 +22,10 @@ pub use model::*;
 pub const PIPE_NAME: &str = r"\\.\pipe\skynet-service";
 
 /// 单条消息的最大长度。超过这个长度的行会被当作协议错误并断开连接。
-pub const MAX_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
+///
+/// 明文记录的单个正文上限是 16 MiB；一次 `get_http` 可能同时带回请求和响应正文，
+/// Base64 大约再膨胀 4/3，再加上 JSON 头字段，32 MiB 不够，所以留到 64 MiB。
+pub const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Request {

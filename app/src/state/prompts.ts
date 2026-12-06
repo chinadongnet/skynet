@@ -1,8 +1,22 @@
 import { api } from '../api/client';
 import { ApiError } from '../api/transport';
-import type { PromptInfo, PromptOutcome, PromptResolved, RememberDuration, RememberScope } from '../api/types';
+import type {
+  PromptInfo,
+  PromptOutcome,
+  PromptResolved,
+  Push,
+  RememberDuration,
+  RememberScope,
+} from '../api/types';
 import { errorMessage } from '../lib/format';
 import { createStore } from '../lib/store';
+
+type PromptPush = Extract<Push, { event: 'prompt' | 'prompt_resolved' }>;
+
+/** 重新同步期间收到的询问推送，等快照到位后再放进去。 */
+let promptSyncing = false;
+let promptSyncGeneration = 0;
+let promptPushBuffer: PromptPush[] = [];
 
 /** 一个询问的结局，留在“拦截询问”页的记录里（只在本次打开界面期间）。 */
 export interface PromptLogEntry {
@@ -89,8 +103,47 @@ export function replacePrompts(list: PromptInfo[]): void {
   });
 }
 
+/** 开始一次重新同步：之后的询问推送先攒着。返回本次同步的代数。 */
+export function beginPromptSync(): number {
+  const generation = ++promptSyncGeneration;
+  promptSyncing = true;
+  promptPushBuffer = [];
+  return generation;
+}
+
+/**
+ * 同步期间收到的询问推送。返回 true 表示已经收下，调用方不要再立刻处理。
+ */
+export function bufferPromptPush(push: PromptPush): boolean {
+  if (!promptSyncing) return false;
+  promptPushBuffer.push(push);
+  return true;
+}
+
+/** 快照已应用：把同步期间攒下的推送按顺序放进去。 */
+export function endPromptSync(generation: number): void {
+  if (generation !== promptSyncGeneration) return;
+  promptSyncing = false;
+  const pending = promptPushBuffer;
+  promptPushBuffer = [];
+  for (const push of pending) {
+    if (push.event === 'prompt') addPrompt(push.data);
+    else promptResolved(push.data);
+  }
+}
+
+/** 同步失败或被更新的一次同步取代：丢掉攒着的推送。 */
+export function cancelPromptSync(generation: number): void {
+  if (generation !== promptSyncGeneration) return;
+  promptSyncing = false;
+  promptPushBuffer = [];
+}
+
 /** 与服务断开：这些询问已经没法回答了。 */
 export function dropAllPrompts(): void {
+  promptSyncGeneration += 1;
+  promptSyncing = false;
+  promptPushBuffer = [];
   promptStore.set((state) => {
     let next = state;
     for (const item of state.queue) next = remove(next, item.prompt_id, { allowed: false, reason: 'unknown' });

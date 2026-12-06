@@ -696,6 +696,44 @@ fn asking_the_user_and_remembering_the_answer() {
 }
 
 #[test]
+fn grouped_prompts_keep_each_connection_remote_address() {
+    let mut harness = Harness::new(block_mode());
+    harness.core.handle_event(dns_event("api.example.com", [93, 184, 216, 34]));
+    harness.core.handle_event(dns_event("api.example.com", [93, 184, 216, 35]));
+    let first = tcp_out("192.168.1.5:50000", "93.184.216.34:443");
+    let second = tcp_out("192.168.1.5:50001", "93.184.216.35:443");
+
+    harness.core.handle_event(connect(proto::ACTION_PENDING, 54, BROWSER, first));
+    harness.core.handle_event(connect(proto::ACTION_PENDING, 55, BROWSER, second));
+    let prompts = prompt_of(&harness.drain());
+    assert_eq!(prompts.len(), 1, "同一个域名仍然只问一次");
+
+    harness
+        .core
+        .resolve_prompt(PromptAnswer {
+            prompt_id: prompts[0].prompt_id,
+            allow: true,
+            duration: RememberDuration::Once,
+            scope: RememberScope::App,
+        })
+        .unwrap();
+    let _ = harness.drain();
+
+    harness.core.handle_event(established(10, BROWSER, first));
+    harness.core.handle_event(established(11, BROWSER, second));
+    let mut flows = harness.core.active_flows();
+    flows.sort_by_key(|flow| flow.remote_ip.clone());
+    assert_eq!(
+        flows
+            .iter()
+            .map(|flow| flow.remote_ip.as_str())
+            .collect::<Vec<_>>(),
+        ["93.184.216.34", "93.184.216.35"],
+        "每条连接保留自己的远端地址"
+    );
+}
+
+#[test]
 fn denying_once_blocks_without_creating_a_rule() {
     let mut harness = Harness::new(block_mode());
     harness.core.handle_event(connect(
