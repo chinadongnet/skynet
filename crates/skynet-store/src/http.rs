@@ -173,18 +173,20 @@ fn index_text_from_detail(detail: &HttpDetail) -> String {
         .into_iter()
         .flatten()
     {
-        if let Some(body_text) = &body.text {
-            let end = body_text.len().min(INDEX_BODY_LIMIT);
-            text.push_str(&body_text[..end]);
-            text.push('\n');
+        let bytes = if let Some(body_text) = &body.text {
+            body_text.as_bytes().to_vec()
         } else if let Some(encoded) = &body.base64 {
-            if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(encoded) {
-                let slice = &bytes[..bytes.len().min(INDEX_BODY_LIMIT)];
-                if let Some(body_text) = as_text(slice) {
-                    text.push_str(body_text);
-                    text.push('\n');
-                }
+            match base64::engine::general_purpose::STANDARD.decode(encoded) {
+                Ok(bytes) => bytes,
+                Err(_) => continue,
             }
+        } else {
+            continue;
+        };
+        let slice = &bytes[..bytes.len().min(INDEX_BODY_LIMIT)];
+        if let Some(body_text) = as_text(slice) {
+            text.push_str(body_text);
+            text.push('\n');
         }
     }
     text

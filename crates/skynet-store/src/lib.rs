@@ -176,6 +176,8 @@ impl Store {
                 }
                 report.http_removed += removed;
                 report.blobs_removed += self.collect_garbage_blobs()?;
+                // 索引删除要提交后目录才会变小，否则会一直删到表空。
+                self.flush()?;
             }
         }
 

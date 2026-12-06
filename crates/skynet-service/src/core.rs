@@ -552,7 +552,9 @@ impl Core {
         let ready = Self::driver_ready(backend.as_ref());
 
         let disabled = proto::RedirectConfig::default();
-        if !(settings.tls.enabled && ready) {
+        let want_tls = settings.tls.enabled && ready;
+        // 关闭时先让驱动停止重定向，再停代理，避免连到没人听的端口。
+        if !want_tls {
             if let Err(error) = backend.set_redirect(disabled, &[]) {
                 tracing::warn!(error = format!("{error:#}"), "关闭重定向失败");
             }
@@ -587,7 +589,15 @@ impl Core {
                 Err(error) => {
                     tracing::error!(error = format!("{error:#}"), "下发重定向配置失败，停止解密");
                     self.tls.ensure(false, ready, &settings.tls);
+                    if let Err(error) = backend.set_redirect(disabled, &[]) {
+                        tracing::warn!(error = format!("{error:#}"), "关闭重定向失败");
+                    }
                 }
+            }
+        } else if want_tls {
+            // 设置仍开着解密，但代理起不来（例如根证书被卸了）：必须关掉驱动侧重定向。
+            if let Err(error) = backend.set_redirect(disabled, &[]) {
+                tracing::warn!(error = format!("{error:#}"), "关闭重定向失败");
             }
         }
         backend.set_config(driver_config(&settings, quic));
@@ -1030,15 +1040,32 @@ impl Core {
         let Some(mut prompt) = state.prompts.remove(&prompt_id) else {
             return;
         };
-        // 这一个请求驱动已经处理了，不用再发决定；同一个询问上其余的请求跟着一起了结。
-        prompt.requests.retain(|request| request.request_id != request_id);
         let allowed = verdict == proto::VERDICT_ALLOW;
         let outcome = match reason {
             proto::RESOLVE_DISCONNECT => PromptOutcome::Disconnected,
             proto::RESOLVE_MODE => PromptOutcome::ModeChanged,
             _ => PromptOutcome::Timeout,
         };
-        self.finish_prompt(&mut state, prompt, allowed, None, outcome, now);
+        let info = prompt.info.clone();
+        // 驱动已经处理过这一条：记录结果，但不要再发决定。
+        if let Some(index) = prompt
+            .requests
+            .iter()
+            .position(|request| request.request_id == request_id)
+        {
+            let resolved = prompt.requests.remove(index);
+            self.settle_request(&mut state, &info, resolved, allowed, None, now, false);
+        }
+        if prompt.requests.is_empty() {
+            self.push(Push::PromptResolved(PromptResolved {
+                prompt_id: info.prompt_id,
+                allowed,
+                reason: outcome,
+            }));
+        } else {
+            // 同一个询问上其余的请求跟着一起了结，并通知驱动。
+            self.finish_prompt(&mut state, prompt, allowed, None, outcome, now);
+        }
     }
 
     /// 了结一个询问：给还挂着的连接发决定、记录结果、通知界面。
@@ -1053,7 +1080,7 @@ impl Core {
     ) {
         let info = prompt.info.clone();
         for request in prompt.requests {
-            self.settle_request(state, &info, request, allow, rule_id, now);
+            self.settle_request(state, &info, request, allow, rule_id, now, true);
         }
         self.push(Push::PromptResolved(PromptResolved {
             prompt_id: info.prompt_id,
@@ -1107,6 +1134,7 @@ impl Core {
                             allow,
                             decision.rule_id,
                             now,
+                            true,
                         );
                     }
                 }
@@ -1129,7 +1157,8 @@ impl Core {
         }
     }
 
-    /// 了结询问上的一条连接：发决定、记 memo 或拒绝记录，不推送询问结果。
+    /// 了结询问上的一条连接：记 memo 或拒绝记录，不推送询问结果。
+    /// `send_verdict` 为 false 时表示驱动已经处理过，不再发决定。
     fn settle_request(
         &self,
         state: &mut State,
@@ -1138,19 +1167,22 @@ impl Core {
         allow: bool,
         rule_id: Option<u64>,
         now: i64,
+        send_verdict: bool,
     ) {
         state.request_to_prompt.remove(&request.request_id);
-        self.backend().set_verdict(proto::Verdict {
-            request_id: request.request_id,
-            verdict: if allow {
-                proto::VERDICT_ALLOW
-            } else {
-                proto::VERDICT_BLOCK
-            },
-            cache_scope: proto::CACHE_NONE,
-            reserved: 0,
-            cache_ttl_ms: 0,
-        });
+        if send_verdict {
+            self.backend().set_verdict(proto::Verdict {
+                request_id: request.request_id,
+                verdict: if allow {
+                    proto::VERDICT_ALLOW
+                } else {
+                    proto::VERDICT_BLOCK
+                },
+                cache_scope: proto::CACHE_NONE,
+                reserved: 0,
+                cache_ttl_ms: 0,
+            });
+        }
         if allow {
             state.memos.insert(
                 request.key,
