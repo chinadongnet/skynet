@@ -1,0 +1,5 @@
+.build/
+*.mobileprovision
+*.provisionprofile
+*.p12
+xcuserdata/

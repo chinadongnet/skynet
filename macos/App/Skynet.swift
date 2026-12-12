@@ -1,0 +1,203 @@
+import SwiftUI
+
+@main
+struct Skynet: App {
+    @StateObject private var model = Monitor()
+    var body: some Scene {
+        Window("Skynet", id: "main") {
+            Dashboard(model: model)
+                .frame(minWidth: 980, minHeight: 620)
+                .onAppear { NSApp.setActivationPolicy(.regular) }
+        }.defaultSize(width: 1180, height: 740)
+        MenuBarExtra("Skynet", systemImage: model.confirmed ? "checkmark.shield.fill" : "shield") {
+            MenuContent(model: model)
+        }
+    }
+}
+
+struct MenuContent: View {
+    @ObservedObject var model: Monitor
+    @Environment(\.openWindow) private var openWindow
+    var body: some View {
+        Text("Skynet · \(model.status)")
+        Text("\(model.live.count) 条连接，\(model.pending.count) 条待决定")
+        Button("显示主窗口") { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }
+        if model.online { Toggle("规则与询问", isOn: $model.policy.enabled) }
+        Divider()
+        Button("退出 Skynet") { NSApp.terminate(nil) }.keyboardShortcut("q")
+    }
+}
+
+enum Page: String, CaseIterable, Identifiable {
+    case live = "实时连接", history = "连接历史", rules = "防火墙规则", settings = "设置"
+    var id: Self { self }
+    var icon: String {
+        switch self {
+        case .live: "waveform.path.ecg"
+        case .history: "clock.arrow.circlepath"
+        case .rules: "line.3.horizontal.decrease.circle"
+        case .settings: "gearshape"
+        }
+    }
+}
+
+private func bytes(_ n: UInt64?) -> String {
+    guard let n else { return "—" }
+    return ByteCountFormatter.string(fromByteCount: Int64(clamping: n), countStyle: .file)
+}
+
+struct Dashboard: View {
+    @ObservedObject var model: Monitor
+    @State private var clear = false
+    @State private var selection: UUID?
+    private var flows: [Flow] {
+        if model.selectedPage == .history { return model.history }
+        return model.search.isEmpty ? model.live : model.live.filter { $0.search.localizedCaseInsensitiveContains(model.search) }
+    }
+    var body: some View {
+        NavigationSplitView {
+            List(Page.allCases, selection: $model.selectedPage) { page in
+                Label(page.rawValue, systemImage: page.icon).tag(page)
+            }
+            .navigationSplitViewColumnWidth(min: 170, ideal: 192)
+            .safeAreaInset(edge: .bottom) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label(model.status, systemImage: model.confirmed ? "shield.fill" : "eye")
+                        .foregroundStyle(model.confirmed ? Color.green : .secondary)
+                    Text("Skynet 0.1  ·  Apple Silicon").font(.caption).foregroundStyle(.secondary)
+                }.frame(maxWidth: .infinity, alignment: .leading).padding()
+            }
+        } detail: {
+            VStack(spacing: 0) {
+                if !model.error.isEmpty || !model.notice.isEmpty {
+                    HStack {
+                        Text(model.error.isEmpty ? model.notice : model.error).textSelection(.enabled)
+                        Spacer()
+                        Button("关闭") { model.error = ""; model.notice = "" }
+                    }.padding(10).background(.orange.opacity(0.12))
+                }
+                if model.lost > 0 { Text("负载过高，已有 \(model.lost) 次流事件未完整记录。").foregroundStyle(.orange) }
+                switch model.selectedPage ?? .live {
+                case .live, .history: connections
+                case .rules: rules
+                case .settings: settings
+                }
+            }
+            .navigationTitle(model.selectedPage?.rawValue ?? "Skynet")
+            .onChange(of: model.selectedPage) {
+                model.search = ""
+                selection = nil
+                if model.selectedPage == .history { model.query() }
+            }
+            .sheet(item: $model.draft) { rule in RuleEditor(rule: rule, model: model) }
+            .alert("清空本地连接历史？", isPresented: $clear) {
+                Button("取消", role: .cancel) {}
+                Button("清空", role: .destructive) { model.clearHistory() }
+            } message: { Text("当前连接仍可见。之后收到的新记录和流量更新会继续保存。") }
+        }
+    }
+
+    private var connections: some View {
+        let rows = flows
+        return VStack(spacing: 0) {
+            HStack {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("\(rows.count) 条连接").font(.title2.bold()).monospacedDigit()
+                    Text(model.selectedPage == .history ? "最近 10,000 条中最多显示 500 条匹配记录" :
+                            model.online ? "系统过滤扩展 · 每秒更新收发字节" :
+                            model.configured ? "正在等待扩展，未确认拦截状态" : "只读快照 · 每 2 秒刷新，不拦截，暂无字节统计")
+                        .foregroundStyle(.secondary).font(.callout)
+                }
+                Spacer()
+                TextField("应用、域名、IP 或端口", text: $model.search).textFieldStyle(.roundedBorder).frame(width: 210)
+                if model.selectedPage == .history {
+                    Button("清空历史") { clear = true }
+                } else if model.online {
+                    Toggle("规则与询问", isOn: $model.policy.enabled).toggleStyle(.switch)
+                }
+            }.padding()
+            Divider()
+            Table(rows, selection: $selection) {
+                TableColumn("应用") { f in Text(f.app.name).lineLimit(1).help(f.app.path) }.width(min: 115, ideal: 165)
+                TableColumn("远端") { f in Text(f.title).lineLimit(1).help(f.endpoint) }.width(min: 155, ideal: 220)
+                TableColumn("协议") { f in Text(f.transport) }.width(42)
+                TableColumn("方向") { f in Text(f.direction) }.width(42)
+                TableColumn("接收") { f in Text(bytes(f.received)).monospacedDigit() }.width(72)
+                TableColumn("发送") { f in Text(bytes(f.sent)).monospacedDigit() }.width(72)
+                TableColumn("决定") { f in
+                    Text(f.outcome.rawValue).foregroundStyle(f.outcome.denied ? Color.red : f.outcome == .ask ? .orange : .secondary)
+                }.width(65)
+                TableColumn("开始") { f in Text(f.start, style: .time).monospacedDigit() }.width(88)
+            }
+            .overlay {
+                if rows.isEmpty { ContentUnavailableView("暂无匹配连接", systemImage: "network") }
+            }
+            Divider()
+            if let flow = rows.first(where: { $0.id == selection }) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("\(flow.app.name)  ·  \(flow.endpoint)  ·  \(flow.start.formatted())").fontWeight(.medium)
+                        Text(flow.app.signature).foregroundStyle(.secondary)
+                        if !flow.app.path.isEmpty { Text(flow.app.path).lineLimit(1).truncationMode(.middle) }
+                    }.textSelection(.enabled)
+                    Spacer()
+                    Button("根据连接新建规则") {
+                        model.draft = Rule(appKey: flow.app.key, appName: flow.app.name,
+                                           network: flow.ip, port: flow.port > 0 ? flow.port : nil,
+                                           transport: flow.transport, direction: flow.direction == "未知" ? "" : flow.direction)
+                    }
+                }.padding()
+            } else {
+                Text("选择连接可查看签名和路径，或创建规则。").foregroundStyle(.secondary).padding(12)
+            }
+        }
+    }
+
+    private var rules: some View {
+        VStack(alignment: .leading) {
+            HStack {
+                Text("从上往下匹配，新增的规则优先。未匹配时询问。").foregroundStyle(.secondary)
+                Spacer()
+                Button("新建规则", systemImage: "plus") { model.draft = Rule() }.buttonStyle(.borderedProminent)
+            }.padding()
+            if !model.confirmed { Text("当前规则未生效。需要连接系统扩展并开启「规则与询问」。").padding(.horizontal).foregroundStyle(.orange) }
+            List(model.policy.rules) { rule in
+                HStack {
+                    Text(rule.allow ? "允许" : "拒绝").foregroundStyle(rule.allow ? Color.green : .red)
+                    VStack(alignment: .leading) {
+                        Text(rule.summary)
+                        if !rule.appKey.isEmpty { Text(rule.appKey).font(.caption).foregroundStyle(.secondary) }
+                    }
+                    Spacer()
+                    Button("删除", role: .destructive) { model.delete(rule.id) }
+                }.padding(.vertical, 5)
+            }.overlay {
+                if model.policy.rules.isEmpty { ContentUnavailableView("尚未设置规则", systemImage: "shield") }
+            }
+        }
+    }
+
+    private var settings: some View {
+        Form {
+            Section("网络过滤") {
+                LabeledContent("当前状态", value: model.status)
+                if model.filter.available {
+                    HStack {
+                        Button("安装并启用扩展") { model.filter.activate() }
+                        Button("停用") { model.filter.disable() }
+                        Button("卸载扩展") { model.filter.disable(remove: true) }
+                    }
+                    Toggle("规则与询问", isOn: $model.policy.enabled).disabled(!model.online)
+                    Text("默认观察。开启后未知 TCP 连接等待 30 秒，UDP 等待 8 秒，超时拒绝。客户端失联时扩展放行。")
+                } else {
+                    Text("此构建仅支持本地观察。使用开发者证书和描述文件构建后，才能安装系统扩展。")
+                }
+            }
+            Section("启动与隐私") {
+                Toggle("登录时启动", isOn: Binding(get: { model.login }, set: { _ in model.toggleLogin() }))
+                Text("仅在本机保存连接元数据，未采集请求正文。关闭窗口后可在菜单栏打开 Skynet。")
+                Button("清空历史记录") { clear = true }
+            }
+        }.formStyle(.grouped)
+    }
+}

@@ -1,0 +1,206 @@
+import SwiftUI
+import ServiceManagement
+
+private final class Worker {
+    let queue = DispatchQueue(label: "dev.skynet.storage", qos: .utility)
+    var observer = Observer()
+    var history: History?
+    func database() throws -> History {
+        if let history { return history }
+        let dir = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                             appropriateFor: nil, create: true).appendingPathComponent("Skynet")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
+                                               attributes: [.posixPermissions: 0o700])
+        let db = try History(dir.appendingPathComponent("connections.sqlite").path)
+        history = db
+        return db
+    }
+}
+
+final class Monitor: ObservableObject {
+    @Published var live = [Flow]()
+    @Published var history = [Flow]()
+    @Published var policy = Policy()
+    @Published var configured = false
+    @Published var online = false
+    @Published var confirmed = false
+    @Published var notice = ""
+    @Published var error = ""
+    @Published var lost = 0
+    @Published var login = SMAppService.mainApp.status == .enabled
+    @Published var pending = [Flow]()
+    @Published var selectedPage: Page? = .live
+    @Published var search = "" { didSet { if selectedPage == .history { query() } } }
+    @Published var draft: Rule?
+    let filter = SystemFilter()
+    private let worker = Worker()
+    private var timer: Timer?
+    private var panel: NSPanel?
+    private var answers = [UUID: Bool]()
+    private var active = [UUID: Flow]()
+    private var queryVersion = 0
+    private var sampling = false
+    private var tick = 0
+    private var generation = 0
+    private var nextStorage: [UUID: Flow] = [:]
+    private let rulesKey = "skynet.rules.v1"
+    var status: String {
+        if !configured { return "本地观察" }
+        if !online { return "扩展未连接" }
+        return confirmed ? "规则与询问" : "扩展观察"
+    }
+
+    init() {
+        if let data = UserDefaults.standard.data(forKey: rulesKey) {
+            if let saved = try? JSONDecoder().decode([Rule].self, from: data),
+               saved.count <= Policy.limit, saved.allSatisfy(\.valid) { policy.rules = saved }
+            else { error = "本地规则无法读取，请检查后再开启拦截。" }
+        }
+        filter.message = { [weak self] in self?.notice = $0 }
+        filter.configured = { [weak self] value in
+            guard let self else { return }
+            self.generation += 1
+            self.configured = value
+            self.filter.disconnect()
+            self.reset()
+            self.live = []
+            self.pulse()
+        }
+        filter.load()
+        let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in self?.pulse() }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+        pulse()
+    }
+    private func reset() {
+        online = false
+        confirmed = false
+        policy.enabled = false
+        answers.removeAll()
+        active.removeAll()
+        pending = []
+        panel?.orderOut(nil)
+        live = []
+    }
+    private func pulse() {
+        tick += 1
+        if tick % 4 == 0 { flush() }
+        if configured {
+            let sent = answers
+            filter.poll(policy: policy, answers: sent) { [weak self] batch, refresh in
+                guard let self else { return }
+                guard let batch else { self.reset(); return }
+                for id in sent.keys { self.answers[id] = nil }
+                self.online = true
+                self.confirmed = batch.enabled
+                if self.notice == "已配置，等待扩展连接" { self.notice = "" }
+                self.lost += batch.lost
+                if refresh { self.active.removeAll() }
+                for flow in batch.flows {
+                    self.active[flow.id] = flow.closed ? nil : flow
+                    self.nextStorage[flow.id] = flow
+                }
+                if refresh || !batch.flows.isEmpty || !sent.isEmpty {
+                    self.live = self.active.values.sorted { $0.start > $1.start }
+                    self.prompts()
+                }
+            }
+        } else if !sampling && (tick == 1 || tick % 4 == 0) {
+            sampling = true
+            let epoch = generation
+            worker.queue.async { [worker] in
+                let sample = worker.observer.sample()
+                DispatchQueue.main.async {
+                    self.sampling = false
+                    guard self.generation == epoch else { return }
+                    if let issue = sample.failure { self.notice = issue }
+                    else if self.notice.hasPrefix("没有可见连接") { self.notice = "" }
+                    let known = Set(self.live.map(\.id))
+                    for flow in sample.flows where !known.contains(flow.id) { self.nextStorage[flow.id] = flow }
+                    self.live = sample.flows.sorted { $0.start > $1.start }
+                    self.flush()
+                }
+            }
+        }
+    }
+    private func prompts() {
+        pending = live.filter { $0.outcome == .ask && answers[$0.id] == nil }
+            .sorted { ($0.deadline ?? .distantFuture) < ($1.deadline ?? .distantFuture) }
+        if pending.isEmpty { panel?.orderOut(nil); return }
+        if panel == nil {
+            let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 470, height: 310),
+                                 styleMask: [.titled], backing: .buffered, defer: false)
+            window.title = "Skynet · 连接请求"
+            window.contentViewController = NSHostingController(rootView: PromptView(model: self))
+            window.level = .floating
+            window.isReleasedWhenClosed = false
+            window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+            window.center()
+            panel = window
+        }
+        if panel?.isVisible != true { panel?.orderFrontRegardless() }
+    }
+    func answer(_ flow: Flow, allow: Bool, remember: Bool) {
+        guard flow.outcome == .ask, let deadline = flow.deadline, deadline > Date() else { return }
+        if remember && !flow.app.key.isEmpty {
+            insert(Rule(appKey: flow.app.key, appName: flow.app.name, allow: allow))
+        }
+        answers[flow.id] = allow
+        prompts()
+        pulse()
+    }
+    func insert(_ rule: Rule) {
+        guard rule.valid, policy.rules.count < Policy.limit else { error = "请检查条件，规则上限为 512 条。"; return }
+        policy.rules.insert(rule, at: 0)
+        save()
+    }
+    func delete(_ id: UUID) {
+        policy.rules.removeAll { $0.id == id }
+        save()
+    }
+    private func save() {
+        do { UserDefaults.standard.set(try JSONEncoder().encode(policy.rules), forKey: rulesKey) }
+        catch { self.error = error.localizedDescription }
+    }
+    private func flush(refresh: Bool = true) {
+        guard !nextStorage.isEmpty else { return }
+        let rows = Array(nextStorage.values)
+        nextStorage.removeAll()
+        worker.queue.async { [worker] in
+            do { try worker.database().record(rows) }
+            catch { DispatchQueue.main.async { self.error = error.localizedDescription } }
+        }
+        if refresh && selectedPage == .history { query() }
+    }
+    func query() {
+        queryVersion += 1
+        let version = queryVersion, term = search
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+            guard self.queryVersion == version else { return }
+            self.flush(refresh: false)
+            self.worker.queue.async {
+                do {
+                    let rows = try self.worker.database().find(term)
+                    DispatchQueue.main.async { if self.queryVersion == version { self.history = rows } }
+                } catch { DispatchQueue.main.async { self.error = error.localizedDescription } }
+            }
+        }
+    }
+    func clearHistory() {
+        nextStorage.removeAll()
+        queryVersion += 1
+        history = []
+        worker.queue.async {
+            do { try self.worker.database().clear() }
+            catch { DispatchQueue.main.async { self.error = error.localizedDescription } }
+        }
+    }
+    func toggleLogin() {
+        do {
+            let service = SMAppService.mainApp
+            if service.status == .enabled { try service.unregister() } else { try service.register() }
+            login = service.status == .enabled
+            if service.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+        } catch { self.error = error.localizedDescription }
+    }
+}

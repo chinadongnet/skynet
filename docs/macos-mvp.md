@@ -1,0 +1,127 @@
+# Skynet for macOS · 开发与验收
+
+版本 0.1.0，目标为 macOS 15 及以上的 Apple Silicon。基线为 chinadongnet/skynet 的 23c5e8f。所有改动集中在 macos、scripts/macos 和本文档。Windows 的 WFP 驱动、服务和 Tauri 工程保持原样。
+
+## 交付范围
+
+第一版提供连接列表、双向计数、历史检索、规则管理、应用身份、询问窗口、菜单栏和登录时启动。分两种运行方式。
+
+| 模式 | 数据来源 | 能力边界 |
+| --- | --- | --- |
+| 本地观察 | 系统 lsof 快照 | 可见的已连接 TCP 和有对端的 UDP。短连接可能漏采。不能阻断，不推断方向、域名或字节数 |
+| 系统过滤 | NEFilterDataProvider | 新流的应用、方向、远端、系统可提供的主机名以及统计报告。已建立的连接不追溯拦截 |
+
+明确排除 HTTPS 解密、根证书安装、内容采集和驱动移植。首版选择纯 Swift 以便直接用系统 SDK 编译，在没有 Rust 工具链的 Mac 上运行。数据结构与 Windows 暂时分离。待提取共享核心时，在 Rust 中定义与 IOCTL 无关的流、应用身份及决定模型，以固定样本对照两端的规则结果，再替换 Swift 规则模块。不能照搬 Windows 路径小写化和反斜杠规范化逻辑。
+
+## 组件与信任边界
+
+- App 是 SwiftUI 桌面应用，负责可视化、规则编辑、登录项、系统授权、存储和超时提示。
+- Filter 是独立签名的系统扩展，负责识别来源、判定、挂起、恢复、统计。只交换连接元数据，不传送网络正文。
+- Shared 保存值类型、校验和匹配逻辑。应用通过 XPC 下发策略并读取变化。扩展和宿主校验对端代码签名。规则判断在扩展内完成，不能在网络回调中等待 UI。
+- 默认观察。用户主动开启询问后，已知连接按第一条匹配的规则执行，未知连接等待一次性或持久决定。TCP 等待 30 秒，UDP 等待 8 秒。应用退出或失联时降级为放行，避免无人值守时断网。这是面向自用的交互式工具，不能作为强制合规控制。
+
+## 快速开始
+
+在仓库根目录运行。需要包含 Swift 编译器、macOS SDK 和系统 Python 3 的 Xcode 或命令行工具。当前版本不下载任何第三方包。打包会读取仓库中的 `app/src-tauri/icons/icon.png`。
+
+```bash
+bash scripts/macos/test.sh
+bash scripts/macos/build.sh
+open macos/.build/local/Skynet.app
+```
+
+构建脚本分别编译宿主和扩展。默认仅将宿主打包成本地临时签名的应用，扩展二进制保留在 `macos/.build/Filter`，不会被加载。这个本地包未公证，供构建机自测。无需管理员权限，不需要更改系统完整性保护。
+
+1. 打开「实时连接」，选择一行查看程序路径、签名状态和远端信息。原始快照按进程、文件描述符、协议和端点去重。每 2 秒轮询一次，快照中的开始时间指首次观察时间。
+2. 选择「根据连接新建规则」或在规则页手动新增。应用身份验证失败时无法绑定应用，此时编辑器会标明适用于所有应用。请先确认范围。
+3. 在「连接历史」中按应用、地址、端口、域名、签名或判定结果检索。默认按时间倒序，单次最多显示 500 条。观察版不会把本地监听端口当成已建立的连接。
+4. 关闭窗口后从菜单栏盾牌图标重新打开。登录项由用户在设置中开启。它随用户登录启动，不覆盖登录前阶段。系统若要求批准，在系统设置中完成确认。
+
+### 代码索引
+
+| 文件 | 用途 |
+| --- | --- |
+| macos/Shared/Model.swift | 流模型、规则校验、CIDR 与域名匹配、挂起策略、XPC 协议 |
+| macos/Shared/Identity.swift | 按审计令牌或 PID 获取进程信息并验证代码签名 |
+| macos/App/Observer.swift | 解析 lsof 输出、维护连续快照身份 |
+| macos/App/History.swift | SQLite 参数化查询、批量事务和保留上限 |
+| macos/App/Monitor.swift | 界面状态、定时采样、用户决定、登录项 |
+| macos/App/SystemFilter.swift | 系统扩展授权、配置、停用与 XPC 会话 |
+| macos/App/Skynet.swift、Decisions.swift | 连接表、规则编辑器、菜单栏、弹窗和设置 |
+| macos/Filter/main.swift、Audit.h | 流回调、审计令牌、用户隔离、超时、报告和状态同步 |
+| scripts/macos/bundle.py | 封装应用、检查描述文件、从内向外签名 |
+
+## 判定与数据生命周期
+
+- 规则最多 512 条，最近新增的排在最前。所有已填条件须同时满足。规则可限制应用、方向、协议、远端 IP 或 CIDR、远端端口、ASCII 域名。国际化域名使用 Punycode。通配符 `*.example.com` 匹配子域，不匹配根域或相似后缀。系统没有提供远端信息时，不猜测主机名。入站的远端端口通常是客户端临时端口。
+- 通过有效签名和 Apple 锚点验证后使用 Team ID 与签名标识。有效代码缺少团队标识时可使用 CDHash，此类规则可能会随程序升级失效。签名校验失败时仅展示声明信息，禁用永久身份决定。永久决定绑定整个应用，覆盖所有目标和方向。只想授权特定目标时应编辑更窄的规则。
+- 当前仅对活跃控制台用户、能取得来源审计令牌的 TCP/UDP 流进行过滤。其他用户、无可用令牌的流及系统默认排除的回环流不在保证范围内。只监控有正常 XPC 会话的流。每次启动和连接失败后默认观察，需要手动再次开启规则模式。切回观察时释放待定连接。
+- 客户端每 0.5 秒轮询，超过 3 秒无有效请求则清空会话、放行挂起流。挂起上限 128，活动流跟踪上限 8,192。过载可能放行并丢失部分记录。增量队列满时记录丢失数并触发全量同步。系统返回的收发字节是按流累计值，不累加多次统计报告。只读模式和没有报告的流显示「—」。
+- 规则存储在应用的 UserDefaults 中。连接元数据保存在当前用户的 `~/Library/Application Support/Skynet/connections.sqlite`。采用用户专用目录，数据库本身未额外加密，最多保留 10,000 条。清空历史不影响规则和活动连接，后续统计报告会继续写入。请勿把数据库、签名文件或证书提交到 Git。
+
+## 构建可拦截版本
+
+当前打包脚本仅面向 Developer ID 直接分发路径。需要同一团队的 Developer ID Application 签名身份、宿主和扩展各自的描述文件。可用 `security find-identity -v -p codesigning` 查看当前环境可用的身份。私钥保留在钥匙串中。
+
+| 项目 | 配置 |
+| --- | --- |
+| 宿主 | `dev.skynet.firewall`，添加 System Extension 安装权限 |
+| 扩展 | `dev.skynet.firewall.filter`，Filter Data Provider |
+| Network Extensions | 两端使用 `content-filter-provider-systemextension` |
+| 应用组与 Mach 服务 | 两端使用 `<TEAM_ID>.dev.skynet.firewall.ipc` |
+| 安装位置 | 宿主放在 /Applications，扩展嵌入 Contents/Library/SystemExtensions |
+
+若应用标识无法注册，需要同步修改 Shared/Model.swift 和 scripts/macos/bundle.py，并使用匹配的新描述文件。将以下示例中的值替换为本机实际配置。
+
+```bash
+export TEAM_ID='ABCDEFGHIJ'
+export SIGN_ID='Developer ID Application: Example (ABCDEFGHIJ)'
+export APP_PROFILE="$HOME/Profiles/Skynet.provisionprofile"
+export FILTER_PROFILE="$HOME/Profiles/SkynetFilter.provisionprofile"
+bash scripts/macos/build.sh signed
+codesign --verify --deep --strict --verbose=2 macos/.build/signed/Skynet.app
+```
+
+签名打包不等于完成公证。正式使用前，用已配置凭据的 notarytool 提交，确认 Accepted 后装订并验证。示例中的 SkynetNotary 是本地已配置的钥匙串凭据名称。
+
+```bash
+cd macos/.build/signed
+ditto -c -k --keepParent Skynet.app Skynet.zip
+xcrun notarytool submit Skynet.zip --keychain-profile SkynetNotary --wait
+# 仅在 Accepted 后执行下面两行
+xcrun stapler staple Skynet.app
+spctl --assess --type execute --verbose Skynet.app
+```
+
+在独立测试 Mac 上退出本地观察版，将签名并公证的应用复制到「应用程序」。打开设置，选择「安装并启用扩展」，按系统提示批准系统扩展和内容过滤。先确认显示「扩展观察」，再切换为「规则与询问」。出现「扩展未连接」时不能视为拦截生效。排查时检查 `systemextensionsctl list`、签名团队、Mach 服务名和两个描述文件，查看系统控制台中的 Skynet 与 Filter 日志。
+
+回退时先切回观察，停用过滤，再选择卸载扩展。确认系统不再启用该过滤器后关闭登录项并退出应用。保留应用直到卸载完成。如应用失去响应，可在系统设置中停用对应网络过滤器。
+
+## 验收记录与待测项
+
+在 M1 Max、32 GB、macOS 26.6 上构建。测试不需要导入证书，不主动发起外部网络请求。
+
+| 验收项 | 结果 |
+| --- | --- |
+| 主程序、过滤扩展编译及链接 | ARM64 两个目标通过 |
+| 规则、IPv4/IPv6、通配符、超时、消息编解码、解析、历史、当前进程身份 | 45 项检查通过 |
+| NSXPCListener 匿名回环 | Request 数据往返通过，未验证系统 Mach 服务注册 |
+| `bash scripts/macos/test.sh --live` | 实测一次采集 67 条连接。当前执行环境未能验证这些连接的应用签名，测试二进制自身身份校验通过。具体记录数会变化，该测试需要至少一条可见连接 |
+| 本地包 | 临时签名和包结构校验通过，未进行完整图形界面操作验收 |
+| Developer ID、系统扩展加载及真机拦截 | 未验证，当前环境未检测到有效签名身份 |
+
+签名后按以下顺序验收，每次测试先记下原有网络设置。只使用自有应用和获授权的测试端点。
+
+1. 启用扩展观察，确认新 TCP 和 UDP 连接有正确的应用、方向、端口及收发字节。下载固定大小的测试文件，检查同一流的报告没有重复累加。
+2. 开启询问，分别测试本次允许、本次拒绝、永久允许和永久拒绝。重新连接和重启应用验证规则持久化。切换回观察应解除所有挂起。
+3. 覆盖 TCP 30 秒和 UDP 8 秒超时、迟到答复、IPv6、入站、域名缺失、同一应用多个并发请求、拒绝后无明文采集。
+4. 在测试机上验证客户端退出、应用崩溃、休眠唤醒、用户切换和高负载。验证 XPC 拒绝不匹配的签名或用户。确认无会话时恢复联网。
+5. 测试 VPN 共存、登录启动、停用、卸载和重启，确认不残留过滤配置。尚未执行这些步骤前，避免依赖此版保护主力设备。
+
+## Apple 参考资料
+
+- [Network Extension 部署条件](https://developer.apple.com/documentation/technotes/tn3134-network-extension-provider-deployment)
+- [内容过滤示例](https://developer.apple.com/documentation/networkextension/filtering-network-traffic)
+- [流挂起和超时](https://developer.apple.com/documentation/networkextension/nefilternewflowverdict/pause())
+- [Network Extensions 权限](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.networking.networkextension)
+- [系统扩展签名和分发](https://developer.apple.com/documentation/systemextensions)

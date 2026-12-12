@@ -1,5 +1,17 @@
 # Skynet
 
+## macOS · Apple Silicon MVP
+
+[开发文档、签名和验收说明](docs/macos-mvp.md) · macOS 15+，ARM64。只读观察版使用系统 SDK 构建。需要实际拦截时，另行构建并授权签名的 Network Extension。当前尚未完成签名扩展的实机验收。
+
+```bash
+bash scripts/macos/test.sh
+bash scripts/macos/build.sh
+open macos/.build/local/Skynet.app
+```
+
+## Windows
+
 Windows 内核级应用防火墙，自用版本（测试签名驱动）。
 
 - **看见并拦截**：所有程序的入站和出站连接，在连接建立之前挂起，由你选择允许或拒绝，并可以记成规则。

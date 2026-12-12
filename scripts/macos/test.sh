@@ -1,0 +1,11 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+out=macos/.build
+mkdir -p "$out/cache"
+swiftc -swift-version 5 -target arm64-apple-macos15.0 -module-cache-path "$out/cache" \
+  macos/Shared/*.swift macos/App/{Observer,History}.swift macos/Tests/main.swift -o "$out/tests"
+"$out/tests" "$@"
+swiftc -swift-version 5 -target arm64-apple-macos15.0 -module-cache-path "$out/cache" \
+  macos/Shared/*.swift macos/Tests/XPC/main.swift -o "$out/xpc-tests"
+"$out/xpc-tests"
