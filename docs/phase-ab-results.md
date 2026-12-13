@@ -2,6 +2,8 @@
 
 2026-12-13 · [开发 TODO](../TODO.md) · [设计与架构](development-plan.md) · [原始复现](regression-cases.md) · [虚拟机验收](hyperv-validation.md)
 
+> 本文记录 A、B 阶段的版本。后续六项修复与新一轮 Hyper-V 实测见 [C、D 实施记录](phase-cd-results.md)。
+
 本轮在 Windows x64 开发机验证了服务、IPC、中继、存储和前端。九个原始审查场景从 **0/9** 通过提高到 **3/9**。P01–P03 已进入默认回归。P04–P09 仍然失败，可以单独执行。PR #2 已补做 Hyper-V 候选程序实测，详见下文。未修改内核驱动、发布包或主机证书。
 
 ## A　基线与可复现性
