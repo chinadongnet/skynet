@@ -2,7 +2,7 @@
 
 配套 [开发方案](development-plan.md) · [复现用例](regression-cases.md) · 基线 `23c5e8f`
 
-这里列出后续实现阶段的操作。当前已验证到 Hyper-V 管理查询、PowerShell Direct 登录、来宾服务状态和管道只读调用。本轮没有安装程序、切换模式、改证书、回滚虚拟机或运行压力脚本。除标明的历史结果外，所有验收项均待重新执行。
+本手册保留最初的只读检查基线。每个 PR 都需在 Hyper-V 运行对应版本并复查 GitHub 反馈，具体要求见 [项目工作流程](../AGENTS.md)。[PR #2 验证记录](phase-ab-results.md) 单独列出已测项目和未覆盖项。
 
 ## 1. 选择调试环境
 
@@ -174,6 +174,26 @@ Invoke-Guest {
 3. 重新执行只读检查。比较已安装服务 EXE、驱动 SYS 与来宾已签名包的摘要，确认交互桌面运行新 UI。PowerShell Direct 会话和交互桌面不同，远程进程存在不能代替截图或窗口验收。
 4. 常规来宾脚本从本轮包的 `scripts\vm-tests` 运行。`host-m2-inbound.ps1` 固定引用来宾 `C:\skynet\scripts\vm-tests`，且默认监听 18080。先核验该目录与候选包脚本相同、来宾已有经批准的测试网络条件。版本不一致时用独立测试副本统一目录或先把脚本路径参数化，防止混用旧版。
 5. 若任一步失败，停止后续验收，记录失败阶段和验证结果，按第 7 节回滚。证书、服务和驱动操作只发生在测试来宾。
+
+### 每个 PR 的来宾实测
+
+服务与 UI 改动可以使用 [pr-smoke.ps1](../scripts/vm-tests/pr-smoke.ps1)。它适用于已安装匹配驱动、监控模式、离线放行、没有待答请求的专用来宾。测试账号应已登录一个 Windows 桌面，允许执行本地 PowerShell 脚本。脚本暂时停止原服务，以独立管道和数据目录运行候选服务，使用一次性任务在交互桌面启动候选 UI，验证后在 `finally` 中注销任务并重启原服务。不要在个人工作环境运行。驱动修改必须另行安装配套候选驱动。
+
+在宿主机完成构建、创建本轮检查点并确认后运行。使用新目录，不复用旧包。示例从仓库根目录启动，依赖第 3 节加载的来宾工具。先检查 PowerShell Direct 账户、来宾系统盘和目标目录是否符合实际环境。
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$stage = 'C:\Program Files\Skynet-PR-' + (git rev-parse --short HEAD) + '-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
+$files = @('target\release\skynet-service.exe', 'app\src-tauri\target\release\skynet-app.exe', 'scripts\skynet-call.ps1')
+$hashes = @($files | ForEach-Object { (Get-FileHash -LiteralPath $_).Hash })
+Invoke-Guest { param($dir) New-Item -ItemType Directory -Path $dir -ErrorAction Stop | Out-Null } -ArgumentList $stage
+foreach ($file in $files) {
+    Copy-ToGuest -Path $file -Destination (Join-Path $stage (Split-Path $file -Leaf))
+}
+Invoke-Command -VMName $vm -Credential (Get-GuestCredential) -FilePath .\scripts\vm-tests\pr-smoke.ps1 -ArgumentList $stage,$hashes[0],$hashes[1],$hashes[2]
+```
+
+核对脚本逐项输出和实际恢复结果。失败时先检查原服务、临时任务与候选进程，保存脱敏证据并修复后复测。仅清理已核验的本轮目录。涉及 UI 的 PR 还要确认对应页面的实际显示与交互。按改动范围补充第 5 节的专项测试。提交后复查 PR 会话、reviews、行内评论、未解决线程与检查任务，并把实际结果回填到 PR。
 
 ## 5. 逐层测试矩阵
 
