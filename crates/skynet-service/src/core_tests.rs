@@ -1353,6 +1353,71 @@ fn decryption_stops_when_the_driver_goes_away() {
 }
 
 #[test]
+fn short_redirect_retains_decryption_when_capture_writer_is_busy() {
+    let h = Harness::new(Settings::default());
+    let wire = tcp_out("127.0.0.1:50000", "127.0.0.1:8443");
+    let conn = ConnInfo {
+        client: wire.local(),
+        remote: addr("93.184.216.34:443"),
+        pid: 100,
+        server_name: Some("short.example".into()),
+    };
+    let Event::Connect(mut auth) = connect(proto::ACTION_OBSERVED, 0, BROWSER, wire) else { unreachable!() };
+    auth.flags = proto::EVF_REDIRECTED | proto::EVF_ORIG_DEST_VALID;
+    auth.original_remote = Some(conn.remote);
+    let Event::FlowEstablished(mut open) = established(9, BROWSER, wire) else { unreachable!() };
+    open.flags = proto::EVF_REDIRECTED;
+    h.core.handle_event(Event::Connect(auth));
+    h.core.handle_event(Event::FlowEstablished(open));
+    {
+        let _busy = h.core.state.lock();
+        h.core.note_proxy_connection(&conn, ConnMode::Decrypted);
+    }
+    h.core.handle_event(Event::FlowClosed(stats(9, 1, 2)));
+    h.core.tick(now_ms());
+    let flows = h.stored_flows();
+    assert!(flows[0].decrypted);
+    assert_eq!(flows[0].remote_host.as_deref(), Some("short.example"));
+}
+
+#[test]
+fn proxy_mode_reconciles_early_events_and_rejects_stale_identity() {
+    let h = Harness::new(Settings::default());
+    let ep = tcp_out("127.0.0.1:50000", "93.184.216.34:443");
+    let conn = ConnInfo { client: ep.local(), remote: ep.remote(), pid: 100, server_name: None };
+    let open = |id| {
+        let Event::FlowEstablished(mut e) = established(id, BROWSER, ep) else { unreachable!() };
+        e.flags = proto::EVF_REDIRECTED;
+        h.core.handle_event(Event::FlowEstablished(e));
+    };
+    h.core.note_proxy_connection(&conn, ConnMode::Decrypted);
+    open(1);
+    assert!(h.core.active_flows()[0].decrypted);
+    open(2);
+    h.core.handle_event(Event::FlowClosed(stats(1, 0, 0)));
+    for other in [
+        ConnInfo { pid: 101, ..conn.clone() },
+        ConnInfo { remote: addr("93.184.216.34:444"), ..conn.clone() },
+        ConnInfo { remote: addr("93.184.216.35:443"), ..conn.clone() },
+    ] {
+        h.core.note_proxy_connection(&other, ConnMode::Decrypted);
+        assert!(!h.core.active_flows()[0].decrypted);
+        assert!(Core::flow_of(&mut h.core.state.lock(), &other).is_none());
+    }
+    {
+        let _busy = h.core.state.lock();
+        h.core.note_proxy_connection(&conn, ConnMode::Decrypted);
+    }
+    h.core.tick(now_ms());
+    assert!(h.core.active_flows()[0].decrypted);
+    h.core.handle_event(Event::FlowClosed(stats(2, 0, 0)));
+    h.core.note_proxy_connection(&conn, ConnMode::Decrypted);
+    h.core.handle_event(Event::Lost { timestamp: 0, count: 1 });
+    open(3);
+    assert!(!h.core.active_flows()[0].decrypted);
+}
+
+#[test]
 fn decrypted_exchanges_are_linked_to_their_flow_and_redacted() {
     let mut harness = Harness::new(Settings::default());
     harness.core.install_ca().unwrap();
@@ -1414,10 +1479,8 @@ fn decrypted_exchanges_are_linked_to_their_flow_and_redacted() {
         request_bytes: 200,
         response_bytes: 120,
     };
-    harness.core.handle_proxy_events(vec![
-        ProxyEvent::Connection(conn.clone(), ConnMode::Decrypted),
-        ProxyEvent::Exchange(conn.clone(), Box::new(exchange)),
-    ]);
+    harness.core.note_proxy_connection(&conn, ConnMode::Decrypted);
+    harness.core.handle_proxy_events(vec![ProxyEvent::Exchange(conn.clone(), Box::new(exchange))]);
 
     let pushes = harness.drain();
     assert!(pushes.iter().any(|push| matches!(

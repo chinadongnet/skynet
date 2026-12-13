@@ -94,6 +94,7 @@ const CAPTURE_QUEUE_CAPACITY: usize = 4096;
 
 /// 代理的输出先进有界队列，由专门的线程交给核心（写库可能慢，不能挡住转发）。
 struct ChannelSink {
+    core: Arc<std::sync::OnceLock<std::sync::Weak<Core>>>,
     tx: mpsc::SyncSender<ProxyEvent>,
     dropped: Arc<AtomicU64>,
 }
@@ -108,7 +109,9 @@ impl ChannelSink {
 
 impl CaptureSink for ChannelSink {
     fn connection(&self, conn: &ConnInfo, mode: ConnMode) {
-        self.try_push(ProxyEvent::Connection(conn.clone(), mode));
+        if let Some(core) = self.core.get().and_then(std::sync::Weak::upgrade) {
+            core.note_proxy_connection(conn, mode);
+        }
     }
     fn exchange(&self, conn: &ConnInfo, exchange: Exchange) {
         self.try_push(ProxyEvent::Exchange(conn.clone(), Box::new(exchange)));
@@ -167,6 +170,7 @@ pub fn run(options: Options, wait: impl FnOnce(&tokio::runtime::Runtime)) -> Res
             runtime: runtime.handle().clone(),
         },
         Arc::new(ChannelSink {
+            core: core_slot.clone(),
             tx: proxy_events,
             dropped: capture_dropped.clone(),
         }),

@@ -116,7 +116,6 @@ pub trait AppResolver: Send + Sync + 'static {
 /// 解密代理送来的东西。
 #[derive(Debug, Clone)]
 pub enum ProxyEvent {
-    Connection(ConnInfo, ConnMode),
     Exchange(ConnInfo, Box<Exchange>),
     Bypassed {
         host: String,
@@ -335,6 +334,20 @@ struct State {
     redirect_uncertain: bool,
 }
 
+struct ProxyMode {
+    conn: ConnInfo,
+    mode: ConnMode,
+    at: Instant,
+}
+
+impl ProxyMode {
+    fn matches(flow: &FlowInfo, conn: &ConnInfo) -> bool {
+        flow.pid == conn.pid
+            && flow.remote_port == conn.remote.port()
+            && flow.remote_ip.parse::<IpAddr>() == Ok(conn.remote.ip())
+    }
+}
+
 pub struct Core {
     paths: Paths,
     store: Arc<Store>,
@@ -346,6 +359,8 @@ pub struct Core {
     verdict_lock: Mutex<()>,
     hub: broadcast::Sender<Arc<Push>>,
     state: Mutex<State>,
+    // 转发路径只短暂锁定这个有界表，不等待核心锁或 HTTP 写库。
+    proxy_modes: Mutex<HashMap<(bool, u16), ProxyMode>>,
     /// 有规则用到了文件哈希。
     needs_hash: AtomicBool,
     started: Instant,
@@ -524,6 +539,7 @@ impl Core {
             epoch: RwLock::new(0),
             verdict_lock: Mutex::new(()),
             hub,
+            proxy_modes: Mutex::new(HashMap::new()),
             state: Mutex::new(State {
                 settings,
                 rules,
@@ -621,6 +637,7 @@ impl Core {
     fn interrupt_flows(&self, state: &mut State) {
         state.memos.clear();
         state.redirected.clear();
+        self.proxy_modes.lock().clear();
         state.recent_blocked.clear();
         state.cached_rules.clear();
         for (_, mut flow) in state.flows.drain() {
@@ -1107,7 +1124,7 @@ impl Core {
         let mut state = self.state.lock();
         // 驱动的流编号被复用，而上一条流的结束事件丢了：先把旧的收尾。
         if let Some(stale) = state.flows.remove(&event.flow_id) {
-            self.finish_flow(&mut state, stale, started_at);
+            self.finish_flow(&mut state, event.flow_id, stale, started_at);
         }
 
         let memo = state.memos.remove(&key);
@@ -1122,7 +1139,7 @@ impl Core {
             }
         };
         let host = host.or_else(|| state.names.lookup(remote.ip()).map(str::to_owned));
-        let info = new_flow(
+        let mut info = new_flow(
             self.store.next_flow_id(),
             started_at,
             pid,
@@ -1141,6 +1158,7 @@ impl Core {
                 event.endpoints.local_port,
             ));
         if let Some(key) = redirected_key {
+            self.apply_proxy_mode(key, &mut info);
             state.redirected.insert(key, event.flow_id);
         }
         self.push(Push::FlowOpened(info.clone()));
@@ -1158,9 +1176,13 @@ impl Core {
         );
     }
 
-    fn finish_flow(&self, state: &mut State, mut flow: ActiveFlow, ended_at: i64) {
+    fn finish_flow(&self, state: &mut State, id: u64, mut flow: ActiveFlow, ended_at: i64) {
         if let Some(key) = flow.redirected_key {
-            state.redirected.remove(&key);
+            // 旧流迟到的关闭不能移除同一端口上新流的映射。
+            if state.redirected.get(&key) == Some(&id) {
+                state.redirected.remove(&key);
+                self.apply_proxy_mode(key, &mut flow.info);
+            }
         }
         flow.info.state = FlowState::Closed;
         flow.info.ended_at = Some(ended_at.max(flow.info.started_at));
@@ -1178,7 +1200,7 @@ impl Core {
             flow.info.bytes_in = stats.bytes_in;
             flow.info.packets_out = stats.packets_out;
             flow.info.packets_in = stats.packets_in;
-            self.finish_flow(&mut state, flow, timestamp_ms(stats.header.timestamp));
+            self.finish_flow(&mut state, stats.flow_id, flow, timestamp_ms(stats.header.timestamp));
         } else if let Some(flow) = state.flows.get_mut(&stats.flow_id) {
             flow.last_seen = flow.last_seen.max(timestamp_ms(stats.header.timestamp));
             flow.info.bytes_out = stats.bytes_out;
@@ -1494,6 +1516,48 @@ impl Core {
     // 解密代理的输出
     // -----------------------------------------------------------------------
 
+    /// 代理确定处理方式时即登记。HTTP 写库可能慢于整条短连接。
+    /// 先释放小表锁再尝试核心锁，绝不在转发线程等待 state。
+    pub(crate) fn note_proxy_connection(&self, conn: &ConnInfo, mode: ConnMode) {
+        let key = (conn.client.is_ipv4(), conn.client.port());
+        {
+            let mut modes = self.proxy_modes.lock();
+            if modes.len() >= 4096 && !modes.contains_key(&key) {
+                drop(modes);
+                self.note_capture_drops(1);
+                return;
+            }
+            modes.insert(key, ProxyMode { conn: conn.clone(), mode, at: Instant::now() });
+        }
+        if let Some(mut state) = self.state.try_lock() {
+            self.update_proxy_mode(&mut state, key);
+        }
+    }
+
+    fn update_proxy_mode(&self, state: &mut State, key: (bool, u16)) {
+        let Some(id) = state.redirected.get(&key) else { return };
+        if let Some(flow) = state.flows.get_mut(id) {
+            if self.apply_proxy_mode(key, &mut flow.info) {
+                self.push(Push::FlowUpdated(update_of(&flow.info)));
+            }
+        }
+    }
+
+    fn apply_proxy_mode(&self, key: (bool, u16), info: &mut FlowInfo) -> bool {
+        let mut modes = self.proxy_modes.lock();
+        let Some(pending) = modes.get(&key) else { return false };
+        if pending.at.elapsed().as_secs() >= 5 || !ProxyMode::matches(info, &pending.conn) {
+            return false;
+        }
+        let pending = modes.remove(&key).unwrap();
+        drop(modes);
+        info.decrypted |= pending.mode == ConnMode::Decrypted;
+        if let Some(name) = pending.conn.server_name {
+            info.remote_host = Some(name);
+        }
+        true
+    }
+
     pub fn handle_proxy_events(&self, events: Vec<ProxyEvent>) {
         let mut records = Vec::new();
         let mut bypassed = false;
@@ -1501,25 +1565,6 @@ impl Core {
             let mut state = self.state.lock();
             for event in events {
                 match event {
-                    ProxyEvent::Connection(conn, mode) => {
-                        let Some(flow) = Self::flow_of(&mut state, &conn) else {
-                            continue;
-                        };
-                        let mut changed = false;
-                        if mode == ConnMode::Decrypted && !flow.info.decrypted {
-                            flow.info.decrypted = true;
-                            changed = true;
-                        }
-                        if let Some(name) = &conn.server_name {
-                            if flow.info.remote_host.as_deref() != Some(name.as_str()) {
-                                flow.info.remote_host = Some(name.clone());
-                                changed = true;
-                            }
-                        }
-                        if changed {
-                            self.push(Push::FlowUpdated(update_of(&flow.info)));
-                        }
-                    }
                     ProxyEvent::Exchange(conn, exchange) => {
                         let flow = Self::flow_of(&mut state, &conn).map(|flow| flow.info.clone());
                         records.push((conn, *exchange, flow));
@@ -1557,7 +1602,7 @@ impl Core {
     fn flow_of<'a>(state: &'a mut State, conn: &ConnInfo) -> Option<&'a mut ActiveFlow> {
         let key = (conn.client.is_ipv4(), conn.client.port());
         let flow_id = *state.redirected.get(&key)?;
-        state.flows.get_mut(&flow_id)
+        state.flows.get_mut(&flow_id).filter(|flow| ProxyMode::matches(&flow.info, conn))
     }
 
     fn http_record(&self, conn: ConnInfo, exchange: Exchange, flow: Option<FlowInfo>) -> HttpRecord {
@@ -1616,6 +1661,14 @@ impl Core {
         let (closed, persist_rules, commit_index, mut notify, retry) = {
             let mut state = self.state.lock();
             state.ticks += 1;
+            let pending = {
+                let mut modes = self.proxy_modes.lock();
+                modes.retain(|_, entry| entry.at.elapsed().as_secs() < 5);
+                modes.keys().copied().collect::<Vec<_>>()
+            };
+            for key in pending {
+                self.update_proxy_mode(&mut state, key);
+            }
 
             let expired = state.rules.expire(now);
             if expired {
@@ -1702,9 +1755,8 @@ impl Core {
         let now = now_ms();
         let closed = {
             let mut state = self.state.lock();
-            let flows: Vec<ActiveFlow> = state.flows.drain().map(|(_, flow)| flow).collect();
-            for flow in flows {
-                self.finish_flow(&mut state, flow, now);
+            for (id, flow) in std::mem::take(&mut state.flows) {
+                self.finish_flow(&mut state, id, flow, now);
             }
             std::mem::take(&mut state.closed)
         };
