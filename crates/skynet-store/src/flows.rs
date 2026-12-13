@@ -42,12 +42,13 @@ CREATE TABLE IF NOT EXISTS flows (
     rule_id         BIGINT,
     decrypted       BOOLEAN NOT NULL
 );
+ALTER TABLE flows ADD COLUMN IF NOT EXISTS interrupted BOOLEAN DEFAULT FALSE;
 ";
 
 const COLUMNS: &str = "id, started_at, ended_at, pid, app_path, app_name, signature, publisher, \
     sha256, services, direction, protocol, protocol_number, local_ip, local_port, remote_ip, \
     remote_port, remote_host, bytes_out, bytes_in, packets_out, packets_in, action, rule_id, \
-    decrypted";
+    decrypted, interrupted";
 
 /// 服务名之间的分隔符。服务名里不会出现逗号。
 const SERVICE_SEPARATOR: &str = ",";
@@ -86,8 +87,12 @@ fn flow_from_row(row: &Row<'_>) -> duckdb::Result<FlowInfo> {
         bytes_in: row.get::<_, i64>(19)? as u64,
         packets_out: row.get::<_, i64>(20)? as u64,
         packets_in: row.get::<_, i64>(21)? as u64,
-        // 写进库里的都是已经结束的流。
-        state: FlowState::Closed,
+        // 旧归档没有 interrupted 列，按正常结束读取。
+        state: if row.get::<_, Option<bool>>(25)?.unwrap_or(false) {
+            FlowState::Interrupted
+        } else {
+            FlowState::Closed
+        },
         action: enum_from_str(&row.get::<_, String>(22)?),
         rule_id: row.get::<_, Option<i64>>(23)?.map(|id| id as u64),
         decrypted: row.get(24)?,
@@ -150,8 +155,8 @@ pub fn refresh_view(conn: &Connection, archive: &Path) -> Result<()> {
         format!(
             "CREATE OR REPLACE VIEW flows_all AS \
              SELECT {COLUMNS} FROM flows \
-             UNION ALL \
-             SELECT {COLUMNS} FROM read_parquet('{}/*/*.parquet', \
+             UNION ALL BY NAME \
+             SELECT * FROM read_parquet('{}/*/*.parquet', \
                  union_by_name = true, hive_partitioning = false)",
             sql_path(archive)
         )
@@ -261,10 +266,23 @@ fn non_empty(text: &Option<String>) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn group_sql(group: StatsGroup) -> &'static str {
+    match group {
+        StatsGroup::App => "app_path",
+        StatsGroup::Host => "coalesce(remote_host, remote_ip)",
+        StatsGroup::RemoteIp => "remote_ip",
+        StatsGroup::RemotePort => "protocol || '/' || CAST(remote_port AS VARCHAR)",
+        StatsGroup::Publisher => "coalesce(publisher, '')",
+    }
+}
+
 fn flow_filter(query: &FlowQuery) -> Filter {
     let mut filter = Filter::default();
     filter.time_range(query.from, query.to);
     filter.app(&query.app);
+    if let Some(group) = &query.group {
+        filter.push(&format!("{} = ?", group_sql(group.group_by)), Value::Text(group.key.clone()));
+    }
     if let Some(host) = non_empty(&query.host) {
         filter.push(
             "contains(lower(coalesce(remote_host, '')), lower(?))",
@@ -302,7 +320,25 @@ impl Store {
         if flows.is_empty() {
             return Ok(());
         }
-        let conn = self.write.lock();
+        self.write_flow_batch(flows, false)
+    }
+
+    /// 仅重试原样保留的同一批次。事务原子提交，首行已存在即表示整批已提交。
+    /// id 由当前 Store 单调分配；重试队列仅在本次服务运行期间有效。
+    pub fn retry_flows(&self, flows: &[FlowInfo]) -> Result<()> {
+        self.write_flow_batch(flows, true)
+    }
+
+    fn write_flow_batch(&self, flows: &[FlowInfo], retry: bool) -> Result<()> {
+        let Some(first) = flows.first() else { return Ok(()) };
+        let mut writer = self.write.lock();
+        let conn = writer.transaction()?;
+        if retry && conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM flows_all WHERE id = ? AND started_at = ?)",
+            params![first.id as i64, first.started_at], |row| row.get::<_, bool>(0),
+        )? {
+            return Ok(());
+        }
         let mut appender = conn.appender("flows")?;
         for flow in flows {
             appender.append_row(params![
@@ -331,9 +367,12 @@ impl Store {
                 enum_to_str(&flow.action),
                 flow.rule_id.map(|id| id as i64),
                 flow.decrypted,
+                flow.state == FlowState::Interrupted,
             ])?;
         }
         appender.flush()?;
+        drop(appender);
+        conn.commit()?;
         Ok(())
     }
 
@@ -369,13 +408,7 @@ impl Store {
 
     /// 按程序、域名等分组统计，按流量从大到小。
     pub fn query_stats(&self, query: &StatsQuery) -> Result<Vec<StatRow>> {
-        let key = match query.group_by {
-            StatsGroup::App => "app_path",
-            StatsGroup::Host => "coalesce(remote_host, remote_ip)",
-            StatsGroup::RemoteIp => "remote_ip",
-            StatsGroup::RemotePort => "protocol || '/' || CAST(remote_port AS VARCHAR)",
-            StatsGroup::Publisher => "coalesce(publisher, '')",
-        };
+        let key = group_sql(query.group_by);
 
         let mut filter = Filter::default();
         filter.time_range(query.from, query.to);

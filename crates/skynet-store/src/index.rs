@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 use parking_lot::Mutex;
 use tantivy::collector::TopDocs;
 use tantivy::directory::MmapDirectory;
-use tantivy::query::{BooleanQuery, Occur, PhraseQuery, Query, TermQuery};
+use tantivy::query::{EnableScoring, BooleanQuery, Occur, PhraseQuery, Query, TermQuery};
 use tantivy::schema::{
     Field, IndexRecordOption, Schema, TextFieldIndexing, TextOptions, FAST, INDEXED, STORED,
 };
@@ -262,9 +262,31 @@ impl TextIndex {
         }
     }
 
+    /// 在一个不可变的索引快照上顺序枚举有效文档。由调用方分批写入临时表，
+    /// 无需按插入编号截断，也不需要随命中数分配一个巨大的 TopDocs 堆。
+    pub fn visit_matches(&self, input: &str, mut visit: impl FnMut(u64) -> Result<()>) -> Result<()> {
+        use tantivy::DocSet;
+        let Some(query) = self.build_query(input) else { return Ok(()) };
+        let searcher = self.reader.searcher();
+        let weight = query.weight(EnableScoring::disabled_from_searcher(&searcher))?;
+        for segment in searcher.segment_readers() {
+            let ids = segment.fast_fields().u64("id")?;
+            let mut matches = weight.scorer(segment, 1.0)?;
+            while matches.doc() != tantivy::TERMINATED {
+                let doc = matches.doc();
+                if !segment.is_deleted(doc) {
+                    visit(ids.first(doc).context("全文索引中的记录没有编号")?)?;
+                }
+                matches.advance();
+            }
+        }
+        Ok(())
+    }
+
     /// 检索，返回最多 `limit` 个匹配记录的编号，新的在前。
     ///
     /// 输入里没有可检索的词（例如只有标点）时返回空。
+    #[cfg(test)]
     pub fn search(&self, input: &str, limit: usize) -> Result<Vec<u64>> {
         let Some(query) = self.build_query(input) else {
             return Ok(Vec::new());

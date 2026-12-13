@@ -227,6 +227,7 @@ struct Memo {
 }
 
 struct ActiveFlow {
+    last_seen: i64,
     info: FlowInfo,
     /// 出站方向开头的字节，用来找 SNI / Host。
     head: Vec<u8>,
@@ -258,6 +259,7 @@ struct PromptKey {
 /// 挂在同一个询问上的一条连接：各自保留进程、本端和远端，免得同域名多 IP / 多进程时记错。
 struct PromptRequest {
     request_id: u64,
+    snapshot: PromptInfo,
     pid: u32,
     key: ConnKey,
     remote: SocketAddr,
@@ -267,9 +269,33 @@ struct PromptRequest {
 struct Prompt {
     info: PromptInfo,
     key: PromptKey,
-    remote: SocketAddr,
+    submitting: bool,
+    previous_answer: Option<bool>,
+    mixed: bool,
     /// 挂在这个询问上的所有连接。
     requests: Vec<PromptRequest>,
+}
+
+impl Prompt {
+    fn remember_result(&mut self, allowed: bool) {
+        self.mixed |= self.previous_answer.is_some_and(|old| old != allowed);
+        self.previous_answer = Some(allowed);
+    }
+
+    fn rebuild(&mut self) {
+        let revision = self.info.revision + 1;
+        let waiting = self.info.awaiting_driver;
+        let first = &self.requests[0];
+        self.info = first.snapshot.clone();
+        self.info.revision = revision;
+        self.info.awaiting_driver = waiting;
+        self.info.request_count = self.requests.len() as u32;
+        self.info.members = self.requests.iter().take(16).map(|r| skynet_ipc::PromptMember {
+            pid: r.pid,
+            local_port: r.key.local.port(),
+            remote_ip: r.remote.ip().to_string(),
+        }).collect();
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -291,6 +317,7 @@ struct State {
     memos: HashMap<ConnKey, Memo>,
     prompts: BTreeMap<u64, Prompt>,
     request_to_prompt: HashMap<u64, u64>,
+    recent_requests: HashMap<u64, i64>,
     next_prompt_id: u64,
     cached_rules: HashMap<CacheKey, u64>,
     recent_blocked: HashMap<BlockedKey, i64>,
@@ -314,6 +341,9 @@ pub struct Core {
     apps: Arc<dyn AppResolver>,
     tls: TlsManager,
     backend: RwLock<Arc<dyn Backend>>,
+    // 固定事件来源，切换时等待旧会话完成派发，再统一清理旧映射。
+    epoch: RwLock<u64>,
+    verdict_lock: Mutex<()>,
     hub: broadcast::Sender<Arc<Push>>,
     state: Mutex<State>,
     /// 有规则用到了文件哈希。
@@ -324,6 +354,39 @@ pub struct Core {
     admin_lock: Mutex<()>,
     // 先取写入锁，再短暂取 state。文件落盘期间允许连接判定和命中计数继续。
     rule_writer: Mutex<()>,
+    flow_retries: Mutex<FlowRetries>,
+}
+
+/// 保持原批次边界，不把重试与新数据合并。队列满或超过重试次数时显式报告丢失。
+#[derive(Default)]
+struct FlowRetries {
+    batches: std::collections::VecDeque<(Vec<FlowInfo>, usize)>,
+}
+
+impl FlowRetries {
+    fn write(&mut self, new: Vec<FlowInfo>, mut save: impl FnMut(&[FlowInfo], bool) -> Result<()>) -> u64 {
+        const MAX_ROWS: usize = 8192;
+        const MAX_RETRIES: usize = 3;
+        let mut lost = 0;
+        let mut queued = 0;
+        let mut work = std::mem::take(&mut self.batches);
+        if !new.is_empty() {
+            work.push_back((new, 0));
+        }
+        for (batch, retries) in work {
+            if let Err(error) = save(&batch, retries != 0) {
+                let count = batch.len();
+                tracing::error!(%error, count, retries, "保存连接批次失败");
+                if retries < MAX_RETRIES && count + queued <= MAX_ROWS {
+                    queued += count;
+                    self.batches.push_back((batch, retries + 1));
+                } else {
+                    lost += count as u64;
+                }
+            }
+        }
+        lost
+    }
 }
 
 fn timestamp_ms(filetime: u64) -> i64 {
@@ -458,6 +521,8 @@ impl Core {
             apps,
             tls,
             backend: RwLock::new(Arc::new(NoBackend)),
+            epoch: RwLock::new(0),
+            verdict_lock: Mutex::new(()),
             hub,
             state: Mutex::new(State {
                 settings,
@@ -468,6 +533,7 @@ impl Core {
                 memos: HashMap::new(),
                 prompts: BTreeMap::new(),
                 request_to_prompt: HashMap::new(),
+                recent_requests: HashMap::new(),
                 next_prompt_id: 1,
                 cached_rules: HashMap::new(),
                 recent_blocked: HashMap::new(),
@@ -488,6 +554,7 @@ impl Core {
             store_status: Mutex::new(None),
             admin_lock: Mutex::new(()),
             rule_writer: Mutex::new(()),
+            flow_retries: Mutex::default(),
         })
     }
 
@@ -528,10 +595,51 @@ impl Core {
     // -----------------------------------------------------------------------
 
     /// 换一个后端（启动时，或驱动连上之后）。
-    pub fn set_backend(&self, backend: Arc<dyn Backend>) {
+    pub fn set_backend(&self, backend: Arc<dyn Backend>) -> u64 {
         let _admin = self.admin_lock.lock();
-        *self.backend.write() = backend;
+        let mut epoch = self.epoch.write();
+        *epoch += 1;
+        {
+            let mut state = self.state.lock();
+            self.end_tracking(&mut state);
+            *self.backend.write() = backend;
+        }
         self.refresh_backend();
+        *epoch
+    }
+
+    pub(crate) fn handle_backend_event(&self, epoch: u64, event: Event) {
+        let current = self.epoch.read();
+        if *current == epoch {
+            self.handle_event(event);
+        }
+    }
+
+    fn interrupt_flows(&self, state: &mut State) {
+        state.memos.clear();
+        state.redirected.clear();
+        state.recent_blocked.clear();
+        state.cached_rules.clear();
+        for (_, mut flow) in state.flows.drain() {
+            flow.info.state = FlowState::Interrupted;
+            flow.info.ended_at = Some(flow.last_seen);
+            self.push(Push::FlowClosed(flow.info.clone()));
+            state.closed.push(flow.info);
+        }
+    }
+
+    fn end_tracking(&self, state: &mut State) {
+        self.interrupt_flows(state);
+        state.names = NameCache::default();
+        state.request_to_prompt.clear();
+        state.recent_requests.clear();
+        for (prompt_id, _) in std::mem::take(&mut state.prompts) {
+            self.push(Push::PromptResolved(PromptResolved {
+                prompt_id,
+                allowed: false,
+                reason: PromptOutcome::Unknown,
+            }));
+        }
     }
 
     /// 补上一批"地址 → 域名"的对应关系（来自系统的 DNS 缓存）。已经认识的地址不动。
@@ -549,6 +657,10 @@ impl Core {
     /// 后端的连接状态变了：重新下发全部配置。
     pub fn backend_changed(&self) {
         let _admin = self.admin_lock.lock();
+        let _epoch = self.epoch.write();
+        if !self.backend().connected() {
+            self.end_tracking(&mut self.state.lock());
+        }
         self.refresh_backend();
     }
 
@@ -559,28 +671,8 @@ impl Core {
             state.flushed_revision = None;
             state.redirect_receipt = None;
         }
-        let backend = self.backend();
-        if !backend.connected() {
-            self.drop_prompts_on_disconnect();
-        }
         self.apply_all();
         self.push_status();
-    }
-
-    /// 驱动断开后，挂起的连接已经由驱动按离线策略处理掉了。
-    fn drop_prompts_on_disconnect(&self) {
-        let mut state = self.state.lock();
-        let allowed = state.settings.offline_policy == OfflinePolicy::Allow;
-        let prompts = std::mem::take(&mut state.prompts);
-        state.request_to_prompt.clear();
-        state.cached_rules.clear();
-        for (prompt_id, _) in prompts {
-            self.push(Push::PromptResolved(PromptResolved {
-                prompt_id,
-                allowed,
-                reason: PromptOutcome::Disconnected,
-            }));
-        }
     }
 
     fn scope_hashes(&self, settings: &Settings) -> Result<Vec<u64>> {
@@ -717,14 +809,9 @@ impl Core {
             Event::Lost { count, .. } => {
                 tracing::warn!(count, "驱动事件队列溢出");
                 self.push(Push::EventsLost { count });
-                // 关闭事件可能也丢了，驱动不会再补发：把本地还挂着的流全部按此刻结束落盘，
-                // 免得它们永远停在“活动”里，历史记录也写不进去。
-                let now = now_ms();
+                // 丢失的关闭事件无法重放，旧关联不可再用。仍待裁决的请求由驱动决定。
                 let mut state = self.state.lock();
-                let flows: Vec<ActiveFlow> = state.flows.drain().map(|(_, flow)| flow).collect();
-                for flow in flows {
-                    self.finish_flow(&mut state, flow, now);
-                }
+                self.interrupt_flows(&mut state);
             }
             Event::Unknown { event_type } => tracing::debug!(event_type, "忽略未知类型的事件"),
         }
@@ -755,6 +842,16 @@ impl Core {
         };
 
         let mut state = self.state.lock();
+        if pending {
+            if state.request_to_prompt.contains_key(&event.request_id) || state.recent_requests.contains_key(&event.request_id) {
+                return;
+            }
+            // 会话内驱动单调分配请求号。只保留最近一段时间，避免流量峰值撑大集合。
+            if state.recent_requests.len() >= 65_536 {
+                state.recent_requests.clear();
+            }
+            state.recent_requests.insert(event.request_id, now);
+        }
         let host = state.names.lookup(remote.ip()).map(str::to_owned);
         let memo = |action, rule_id| Memo {
             at: now,
@@ -820,7 +917,7 @@ impl Core {
                     // 套接字给自己传消息（curl、Python、Electron……），为它们弹询问只会让人
                     // 无所适从，而放行它们不会让任何数据离开这台机器。
                     // 不让驱动缓存，所以之后加的规则立刻生效。
-                    Verdict::Ask if event.flags & proto::EVF_LOOPBACK != 0 => {
+                    Verdict::Ask if event.flags & proto::EVF_LOOPBACK != 0 && decision.rule_id.is_none() => {
                         if let Err(error) = backend.set_verdict(proto::Verdict {
                             request_id: event.request_id,
                             verdict: proto::VERDICT_ALLOW,
@@ -841,43 +938,34 @@ impl Core {
                             target: host.clone().unwrap_or_else(|| remote.ip().to_string()),
                             port: remote.port(),
                         };
-                        // 同一个程序到同一个目的地已经在问了：挂到那个询问上。
+                        let timeout_ms = state.settings.pend_timeout_secs as i64 * 1000;
+                        let created_at = timestamp_ms(event.timestamp).min(now);
+                        drop(state);
+                        let parents = self.apps.parents(pid);
+                        let mut state = self.state.lock();
+                        if state.request_to_prompt.contains_key(&event.request_id) {
+                            return;
+                        }
                         let existing = if crate::rules::reliable_identity(&app.path) {
-                            state
-                                .prompts
-                                .iter()
-                                .find(|(_, prompt)| prompt.key == prompt_key)
-                                .map(|(id, _)| *id)
+                            state.prompts.iter().find(|(_, p)| {
+                                !p.submitting && !p.info.awaiting_driver && p.key == prompt_key
+                            }).map(|(id, _)| *id)
                         } else {
                             None
                         };
-                        if let Some(prompt_id) = existing {
-                            state
-                                .prompts
-                                .get_mut(&prompt_id)
-                                .expect("刚刚找到的")
-                                .requests
-                                .push(PromptRequest {
-                                    request_id: event.request_id,
-                                    pid,
-                                    key,
-                                    remote,
-                                    host: host.clone(),
-                                });
-                            state.request_to_prompt.insert(event.request_id, prompt_id);
-                            return;
-                        }
-
-                        let prompt_id = state.next_prompt_id;
-                        state.next_prompt_id += 1;
-                        let timeout_ms = state.settings.pend_timeout_secs as i64 * 1000;
-                        // 查父进程链要给系统里的进程拍快照，不在持锁时做。
-                        drop(state);
-                        let parents = self.apps.parents(pid);
+                        let prompt_id = existing.unwrap_or_else(|| {
+                            let id = state.next_prompt_id;
+                            state.next_prompt_id += 1;
+                            id
+                        });
                         let info = PromptInfo {
                             prompt_id,
-                            created_at: now,
-                            expires_at: now + timeout_ms,
+                            revision: 0,
+                            request_count: 1,
+                            members: Vec::new(),
+                            awaiting_driver: false,
+                            created_at,
+                            expires_at: created_at + timeout_ms,
                             pid,
                             app,
                             parents,
@@ -890,23 +978,29 @@ impl Core {
                             remote_port: remote.port(),
                             remote_host: host.clone(),
                         };
-                        let mut state = self.state.lock();
                         state.request_to_prompt.insert(event.request_id, prompt_id);
-                        state.prompts.insert(
-                            prompt_id,
-                            Prompt {
-                                info: info.clone(),
-                                key: prompt_key,
-                                remote,
-                                requests: vec![PromptRequest {
-                                    request_id: event.request_id,
-                                    pid,
-                                    key,
-                                    remote,
-                                    host,
-                                }],
-                            },
-                        );
+                        let request = PromptRequest {
+                            request_id: event.request_id,
+                            snapshot: info.clone(),
+                            pid,
+                            key,
+                            remote,
+                            host,
+                        };
+                        if let Some(prompt) = state.prompts.get_mut(&prompt_id) {
+                            prompt.requests.push(request);
+                            prompt.rebuild();
+                            self.push(Push::Prompt(prompt.info.clone()));
+                            return;
+                        }
+                        state.prompts.insert(prompt_id, Prompt {
+                            info: info.clone(),
+                            key: prompt_key,
+                            submitting: false,
+                            previous_answer: None,
+                            mixed: false,
+                            requests: vec![request],
+                        });
                         self.push(Push::Prompt(info));
                     }
                 }
@@ -1050,6 +1144,7 @@ impl Core {
         state.flows.insert(
             event.flow_id,
             ActiveFlow {
+                last_seen: started_at,
                 info,
                 head: Vec::new(),
                 // 只有出站 TCP 流才会有首部数据。
@@ -1082,6 +1177,7 @@ impl Core {
             flow.info.packets_in = stats.packets_in;
             self.finish_flow(&mut state, flow, timestamp_ms(stats.header.timestamp));
         } else if let Some(flow) = state.flows.get_mut(&stats.flow_id) {
+            flow.last_seen = flow.last_seen.max(timestamp_ms(stats.header.timestamp));
             flow.info.bytes_out = stats.bytes_out;
             flow.info.bytes_in = stats.bytes_in;
             flow.info.packets_out = stats.packets_out;
@@ -1102,6 +1198,7 @@ impl Core {
                 let Some(flow) = state.flows.get_mut(&event.flow_id) else {
                     return;
                 };
+                flow.last_seen = flow.last_seen.max(timestamp_ms(event.timestamp));
                 if flow.head_done || event.direction != proto::DIR_OUT {
                     return;
                 }
@@ -1140,6 +1237,7 @@ impl Core {
 
     /// 驱动自己了结了一个挂起的连接（超时、服务断开过，或者切回了监控模式）。
     fn on_pend_resolved(&self, request_id: u64, verdict: u8, reason: u8) {
+        let _serial = self.verdict_lock.lock();
         let now = now_ms();
         let mut state = self.state.lock();
         let Some(prompt_id) = state.request_to_prompt.remove(&request_id) else {
@@ -1154,46 +1252,53 @@ impl Core {
             proto::RESOLVE_MODE => PromptOutcome::ModeChanged,
             _ => PromptOutcome::Timeout,
         };
-        let info = prompt.info.clone();
-        // 驱动已经处理过这一条：记录结果，但不要再发决定。
-        if let Some(index) = prompt
-            .requests
-            .iter()
-            .position(|request| request.request_id == request_id)
-        {
-            let resolved = prompt.requests.remove(index);
-            self.settle_request(&mut state, &info, resolved, allowed, None, now, false);
+        let Some(index) = prompt.requests.iter().position(|r| r.request_id == request_id) else {
+            return;
+        };
+        let resolved = prompt.requests.remove(index);
+        self.settle_request(&mut state, resolved, allowed, None, now);
+        prompt.remember_result(allowed);
+        // 维持整组超时策略。已经提交过的成员不重发，等待各自的权威结果。
+        if !prompt.info.awaiting_driver {
+            let mut pending = Vec::new();
+            for request in std::mem::take(&mut prompt.requests) {
+                if self.send_once(request.request_id, allowed).is_ok() {
+                    self.settle_request(&mut state, request, allowed, None, now);
+                } else {
+                    pending.push(request);
+                }
+            }
+            prompt.requests = pending;
         }
         if prompt.requests.is_empty() {
             self.push(Push::PromptResolved(PromptResolved {
-                prompt_id: info.prompt_id,
+                prompt_id,
                 allowed,
-                reason: outcome,
+                reason: if prompt.mixed { PromptOutcome::Mixed } else { outcome },
             }));
         } else {
-            // 同一个询问上其余的请求跟着一起了结，并通知驱动。
-            self.finish_prompt(&mut state, prompt, allowed, None, outcome, now);
+            prompt.info.awaiting_driver = true;
+            prompt.rebuild();
+            self.push(Push::Prompt(prompt.info.clone()));
+            state.prompts.insert(prompt_id, prompt);
         }
     }
 
-    /// 了结一个询问：给还挂着的连接发决定、记录结果、通知界面。
-    fn finish_prompt(
-        &self,
-        state: &mut State,
-        prompt: Prompt,
-        allow: bool,
-        rule_id: Option<u64>,
-        outcome: PromptOutcome,
-        now: i64,
-    ) {
-        let info = prompt.info.clone();
+    /// 仅在未提交时尝试一次兜底拒绝。无回执时不虚构网络结果或拒绝记录。
+    fn expire_prompt(&self, state: &mut State, prompt: Prompt, now: i64) {
+        let mut unknown = false;
         for request in prompt.requests {
-            self.settle_request(state, &info, request, allow, rule_id, now, true);
+            if !prompt.info.awaiting_driver && self.send_once(request.request_id, false).is_ok() {
+                self.settle_request(state, request, false, None, now);
+            } else {
+                state.request_to_prompt.remove(&request.request_id);
+                unknown = true;
+            }
         }
         self.push(Push::PromptResolved(PromptResolved {
-            prompt_id: info.prompt_id,
-            allowed: allow,
-            reason: outcome,
+            prompt_id: prompt.info.prompt_id,
+            allowed: false,
+            reason: if unknown { PromptOutcome::Unknown } else { PromptOutcome::Timeout },
         }));
     }
 
@@ -1205,6 +1310,10 @@ impl Core {
             let Some(mut prompt) = state.prompts.remove(&id) else {
                 continue;
             };
+            if prompt.submitting || prompt.info.awaiting_driver {
+                state.prompts.insert(id, prompt);
+                continue;
+            }
             let mut remaining = Vec::new();
             let mut settled_allow = 0u32;
             let mut settled_block = 0u32;
@@ -1215,7 +1324,7 @@ impl Core {
                     .or(prompt.info.remote_host.as_deref());
                 let decision = state.rules.peek(
                     &facts_of(
-                        &prompt.info.app,
+                        &request.snapshot.app,
                         prompt.info.direction,
                         prompt.info.protocol,
                         request.remote,
@@ -1239,15 +1348,7 @@ impl Core {
                         } else {
                             settled_block += 1;
                         }
-                        self.settle_request(
-                            state,
-                            &prompt.info,
-                            request,
-                            allow,
-                            decision.rule_id,
-                            now,
-                            false,
-                        );
+                        self.settle_request(state, request, allow, decision.rule_id, now);
                     }
                 }
             }
@@ -1256,14 +1357,19 @@ impl Core {
                     self.push(Push::PromptResolved(PromptResolved {
                         prompt_id: prompt.info.prompt_id,
                         allowed: settled_block == 0,
-                        reason: PromptOutcome::Rule,
+                        reason: if settled_allow > 0 && settled_block > 0 {
+                            PromptOutcome::Mixed
+                        } else {
+                            PromptOutcome::Rule
+                        },
                     }));
                 }
             } else {
-                if let Some(first) = remaining.first() {
-                    prompt.remote = first.remote;
-                }
                 prompt.requests = remaining;
+                if settled_allow + settled_block != 0 {
+                    prompt.rebuild();
+                    self.push(Push::Prompt(prompt.info.clone()));
+                }
                 state.prompts.insert(id, prompt);
             }
         }
@@ -1282,25 +1388,17 @@ impl Core {
         })
     }
 
-    /// 了结询问上的一条连接：记 memo 或拒绝记录，不推送询问结果。
-    /// `send_verdict` 为 false 时表示驱动已经处理过，不再发决定。
+    /// 只处理驱动已确认的请求，按成员自己的元数据记账。
     fn settle_request(
         &self,
         state: &mut State,
-        info: &PromptInfo,
         request: PromptRequest,
         allow: bool,
         rule_id: Option<u64>,
         now: i64,
-        send_verdict: bool,
     ) {
+        let info = &request.snapshot;
         state.request_to_prompt.remove(&request.request_id);
-        if send_verdict {
-            if let Err(error) = self.send_once(request.request_id, allow) {
-                tracing::debug!(%error, "请求已结束或驱动未收到决定");
-                return;
-            }
-        }
         if allow {
             state.memos.insert(
                 request.key,
@@ -1521,18 +1619,19 @@ impl Core {
                 self.rules_changed(&mut state, now);
             }
             state.memos.retain(|_, memo| now - memo.at < MEMO_TTL_MS);
+            state.recent_requests.retain(|_, at| now - *at < 30_000);
             state.recent_blocked.retain(|_, last| now - *last < BLOCKED_DEDUP_MS);
 
             // 驱动会在超时的时候通知我们；这里是通知丢了时的兜底，所以多等几秒。
             let overdue: Vec<u64> = state
                 .prompts
                 .iter()
-                .filter(|(_, prompt)| now > prompt.info.expires_at + 5_000)
+                .filter(|(_, prompt)| !prompt.submitting && now > prompt.info.expires_at + 5_000)
                 .map(|(id, _)| *id)
                 .collect();
             for id in overdue {
                 if let Some(prompt) = state.prompts.remove(&id) {
-                    self.finish_prompt(&mut state, prompt, false, None, PromptOutcome::Timeout, now);
+                    self.expire_prompt(&mut state, prompt, now);
                 }
             }
             (
@@ -1562,16 +1661,26 @@ impl Core {
             self.push_status();
         }
 
-        if !closed.is_empty() {
-            if let Err(error) = self.store.insert_flows(&closed) {
-                tracing::error!(error = format!("{error:#}"), count = closed.len(), "保存连接记录失败");
-            }
-        }
+        self.persist_flows(closed, false);
         if commit_index {
             // 没有新记录时这一步什么都不做。
             if let Err(error) = self.store.flush() {
                 tracing::error!(error = format!("{error:#}"), "提交全文索引失败");
             }
+        }
+    }
+
+    fn persist_flows(&self, closed: Vec<FlowInfo>, shutdown: bool) {
+        let mut retries = self.flow_retries.lock();
+        let mut lost = retries.write(closed, |batch, retry| {
+            if retry { self.store.retry_flows(batch) } else { self.store.insert_flows(batch) }
+        });
+        if shutdown {
+            lost += retries.batches.drain(..).map(|(b, _)| b.len() as u64).sum::<u64>();
+        }
+        if lost > 0 {
+            tracing::error!(lost, "连接记录重试耗尽或超过队列上限");
+            self.push(Push::EventsLost { count: lost });
         }
     }
 
@@ -1596,9 +1705,7 @@ impl Core {
             }
             std::mem::take(&mut state.closed)
         };
-        if let Err(error) = self.store.insert_flows(&closed) {
-            tracing::error!(error = format!("{error:#}"), "保存连接记录失败");
-        }
+        self.persist_flows(closed, true);
         if let Err(error) = self.store.flush() {
             tracing::error!(error = format!("{error:#}"), "提交全文索引失败");
         }
@@ -1738,27 +1845,52 @@ impl Core {
     }
 
     pub fn resolve_prompt(&self, answer: PromptAnswer) -> Result<(), ApiError> {
+        let epoch = self.epoch.read();
+        let serial = self.verdict_lock.lock();
         let now = now_ms();
         let mut state = self.state.lock();
-        let prompt = state
-            .prompts
-            .remove(&answer.prompt_id)
-            .ok_or_else(|| ApiError::not_found("这个询问已经结束了（可能已超时）"))?;
+        let prompt = state.prompts.get_mut(&answer.prompt_id)
+            .ok_or_else(|| ApiError::not_found("这个询问已经结束了"))?;
+        if prompt.info.revision != answer.revision {
+            self.push(Push::Prompt(prompt.info.clone()));
+            return Err(ApiError { code: "stale_prompt", message: "连接成员已变化，请重新核对后回答".into() });
+        }
+        if prompt.info.awaiting_driver || prompt.submitting {
+            return Err(ApiError::unavailable("正在等待驱动确认，不能重复回答"));
+        }
+        if now >= prompt.info.expires_at {
+            return Err(ApiError::unavailable("预计截止时间已过，等待驱动的最终结果"));
+        }
+        prompt.submitting = true;
+        let ids: Vec<_> = prompt.requests.iter().map(|r| r.request_id).collect();
+        drop(state);
 
-        // 先下发本次决定，不能让文件系统延迟消耗挂起期限。未确认的请求留给驱动事件。
-        let mut prompt = prompt;
-        let mut pending = Vec::new();
-        for request in prompt.requests {
-            if self.send_once(request.request_id, answer.allow).is_err() {
-                pending.push(request);
+        // 固定会话，释放状态锁后提交。驱动已移除的请求不会被误判为成功。
+        let results: Vec<_> = ids.iter().map(|&id| self.send_once(id, answer.allow)).collect();
+        let mut state = self.state.lock();
+        let mut prompt = state.prompts.remove(&answer.prompt_id)
+            .ok_or_else(|| ApiError::not_found("询问已结束"))?;
+        prompt.submitting = false;
+        let mut ended = false;
+        for (request, result) in std::mem::take(&mut prompt.requests).into_iter().zip(results) {
+            if let Err(error) = result {
+                ended |= error.downcast_ref::<std::io::Error>().and_then(|e| e.raw_os_error()) == Some(1168);
+                prompt.requests.push(request);
             } else {
-                self.settle_request(&mut state, &prompt.info, request, answer.allow, None, now, false);
+                prompt.remember_result(answer.allow);
+                self.settle_request(&mut state, request, answer.allow, None, now);
             }
         }
-        if !pending.is_empty() {
-            prompt.requests = pending;
+        if !prompt.requests.is_empty() {
+            prompt.info.awaiting_driver = true;
+            prompt.rebuild();
+            self.push(Push::Prompt(prompt.info.clone()));
             state.prompts.insert(answer.prompt_id, prompt);
-            return Err(ApiError::unavailable("部分或全部请求未得到驱动确认，未生成规则"));
+            return Err(ApiError::unavailable(if ended {
+                "请求已结束，等待驱动的最终结果，未生成规则"
+            } else {
+                "驱动未确认全部请求，未生成规则"
+            }));
         }
         self.push(Push::PromptResolved(PromptResolved {
             prompt_id: answer.prompt_id,
@@ -1766,6 +1898,8 @@ impl Core {
             reason: PromptOutcome::Answered,
         }));
         drop(state);
+        drop(serial);
+        drop(epoch);
 
         if answer.duration != RememberDuration::Once {
             let rule = rule_from_answer(&prompt.info, &answer, now);

@@ -9,7 +9,7 @@ import { promptStore, setPromptsCollapsed, type PromptLogEntry } from '../state/
 import { connectionStore, settingsStore, statusStore } from '../state/session';
 
 function outcomeText(entry: PromptLogEntry): string {
-  if (entry.reason === 'unknown') return '没有收到结果（多半已超时被拒绝）';
+  if (entry.reason === 'unknown') return '未收到确认，实际结果未知';
   return OUTCOME_LABEL[entry.reason];
 }
 
@@ -96,10 +96,13 @@ export function PromptsPage() {
                   <tr key={`${entry.info.prompt_id}-${entry.at}`}>
                     <td className="mono">{formatClock(entry.at)}</td>
                     <td>
-                      <Badge tone={entry.allowed ? 'ok' : 'danger'}>
+                      {entry.reason === 'unknown' || entry.reason === 'mixed' ? (
+                        <Badge tone="warn">{entry.reason === 'unknown' ? '未知' : '结果不一'}</Badge>
+                      ) : <Badge tone={entry.allowed ? 'ok' : 'danger'}>
                         <span className="dot" />
                         {entry.allowed ? '已放行' : '已拒绝'}
-                      </Badge>
+                      </Badge>}
+                      {entry.intent !== undefined && <small> 选择{entry.intent ? '放行' : '拒绝'}</small>}
                     </td>
                     <td title={entry.info.app.path}>
                       <span className="app-cell">

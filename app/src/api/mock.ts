@@ -25,6 +25,7 @@ import type {
   FlowInfo,
   FlowPage,
   FlowQuery,
+  StatsGroup,
   HeaderPair,
   HttpBody,
   HttpDetail,
@@ -1659,6 +1660,7 @@ class MockService implements Transport, MockControl {
   private resolvePrompt(answer: PromptAnswer): null {
     const pending = this.prompts.get(answer?.prompt_id);
     if (!pending) throw new ApiError('not_found', '这个询问已经不存在（可能已超时）');
+    if ((answer.revision ?? 0) !== (pending.info.revision ?? 0)) throw new ApiError('stale_prompt', '询问已更新');
     const duration = answer.duration ?? 'once';
     const scope = answer.scope ?? 'destination';
     const info = pending.info;
@@ -1721,13 +1723,24 @@ class MockService implements Transport, MockControl {
     this.stats.connects_seen = flows.length;
   }
 
+  private groupKey(flow: FlowInfo, by: StatsGroup): string {
+    switch (by) {
+      case 'app': return flow.app.path;
+      case 'host': return flow.remote_host ?? flow.remote_ip;
+      case 'remote_ip': return flow.remote_ip;
+      case 'remote_port': return flow.protocol + '/' + flow.remote_port;
+      case 'publisher': return flow.app.publisher ?? '';
+    }
+  }
+
   private queryFlows(query: FlowQuery): FlowPage {
     const appNeedle = query.app?.toLowerCase();
     const hostNeedle = query.host?.toLowerCase();
     const matches = (flow: FlowInfo) => {
       if (query.from != null && flow.started_at < query.from) return false;
-      if (query.to != null && flow.started_at > query.to) return false;
+      if (query.to != null && flow.started_at >= query.to) return false;
       if (appNeedle && !flow.app.path.toLowerCase().includes(appNeedle)) return false;
+      if (query.group && this.groupKey(flow, query.group.group_by) !== query.group.key) return false;
       if (hostNeedle && !(flow.remote_host ?? '').toLowerCase().includes(hostNeedle)) return false;
       if (query.remote_ip && !flow.remote_ip.startsWith(query.remote_ip)) return false;
       if (query.remote_port != null && flow.remote_port !== query.remote_port) return false;
@@ -1750,18 +1763,9 @@ class MockService implements Transport, MockControl {
     const groups = new Map<string, StatRow>();
     const visit = (flow: FlowInfo) => {
       if (query.from != null && flow.started_at < query.from) return;
-      if (query.to != null && flow.started_at > query.to) return;
+      if (query.to != null && flow.started_at >= query.to) return;
       if (appNeedle && !flow.app.path.toLowerCase().includes(appNeedle)) return;
-      const key =
-        groupBy === 'app'
-          ? flow.app.path
-          : groupBy === 'host'
-            ? (flow.remote_host ?? '')
-            : groupBy === 'remote_ip'
-              ? flow.remote_ip
-              : groupBy === 'remote_port'
-                ? String(flow.remote_port)
-                : (flow.app.publisher ?? '');
+      const key = this.groupKey(flow, groupBy);
       let row = groups.get(key);
       if (!row) {
         row = { key, flows: 0, blocked: 0, bytes_out: 0, bytes_in: 0 };
@@ -1914,7 +1918,7 @@ class MockService implements Transport, MockControl {
       const record = this.http[i]!;
       const summary = record.summary;
       if (query.from != null && summary.ts < query.from) continue;
-      if (query.to != null && summary.ts > query.to) continue;
+      if (query.to != null && summary.ts >= query.to) continue;
       if (appNeedle && !summary.app_path.toLowerCase().includes(appNeedle)) continue;
       if (hostNeedle && !summary.host.toLowerCase().includes(hostNeedle)) continue;
       if (method && summary.method !== method) continue;

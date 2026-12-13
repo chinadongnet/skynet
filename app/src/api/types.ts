@@ -16,7 +16,7 @@ export type OfflinePolicy = 'allow' | 'deny';
 export type Direction = 'outbound' | 'inbound';
 export type Protocol = 'tcp' | 'udp' | 'icmp' | 'other';
 export type FlowAction = 'observed' | 'allowed' | 'blocked' | 'pending';
-export type FlowState = 'active' | 'closed';
+export type FlowState = 'active' | 'closed' | 'interrupted';
 export type SignatureState = 'valid' | 'unsigned' | 'invalid' | 'unknown';
 
 // ---------------------------------------------------------------------------
@@ -182,6 +182,10 @@ export interface FlowUpdate {
 // ---------------------------------------------------------------------------
 
 export interface PromptInfo {
+  revision?: number;
+  request_count?: number;
+  members?: { pid: number; local_port: number; remote_ip: string }[];
+  awaiting_driver?: boolean;
   prompt_id: number;
   created_at: number;
   /** 到这个时间还没有回答就按拒绝处理。 */
@@ -204,13 +208,14 @@ export type RememberDuration = 'once' | 'minutes15' | 'hour1' | 'session' | 'for
 export type RememberScope = 'destination' | 'host' | 'app';
 
 export interface PromptAnswer {
+  revision?: number;
   prompt_id: number;
   allow: boolean;
   duration?: RememberDuration;
   scope?: RememberScope;
 }
 
-export type PromptOutcome = 'answered' | 'rule' | 'timeout' | 'disconnected' | 'mode_changed';
+export type PromptOutcome = 'answered' | 'rule' | 'timeout' | 'disconnected' | 'mode_changed' | 'unknown' | 'mixed';
 
 export interface PromptResolved {
   prompt_id: number;
@@ -249,6 +254,7 @@ export interface Rule {
 // ---------------------------------------------------------------------------
 
 export interface FlowQuery {
+  group?: { group_by: StatsGroup; key: string } | null;
   from?: number | null;
   to?: number | null;
   app?: string | null;

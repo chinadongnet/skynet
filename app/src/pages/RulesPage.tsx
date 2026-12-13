@@ -22,7 +22,7 @@ import {
 import { useNow, useQuery } from '../lib/hooks';
 import { useStore } from '../lib/store';
 import { toast } from '../state/notices';
-import { statusStore, subscribePush } from '../state/session';
+import { settingsStore, statusStore, subscribePush } from '../state/session';
 
 const ACTION_TONE: Record<RuleAction, Tone> = { allow: 'ok', block: 'danger', ask: 'warn' };
 
@@ -98,6 +98,7 @@ function validate(rule: Rule, expiryMode: 'never' | 'until'): Errors {
 
 function RuleEditor({ initial, onClose, onSaved }: { initial: Rule; onClose: () => void; onSaved: (rule: Rule) => void }) {
   const [rule, setRule] = useState(initial);
+  const loopback = useStore(settingsStore, (settings) => settings?.report_loopback);
   const [expiryMode, setExpiryMode] = useState<'never' | 'until'>(initial.expires_at === null ? 'never' : 'until');
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -209,6 +210,9 @@ function RuleEditor({ initial, onClose, onSaved }: { initial: Rule; onClose: () 
 
       <h3 className="form-section">匹配条件</h3>
       <p className="form-note">每个条件都可以留空，留空表示不限；填了多个条件时，必须同时满足才算匹配。</p>
+      {loopback === false && rule.action === 'ask' && (
+        <div className="callout callout-warn">回环连接当前不执行询问规则。如需询问本机连接，请在设置中打开“记录本机回环连接”。</div>
+      )}
       {noConditions && !locked && (
         <div className="callout callout-warn">现在没有填任何条件，这条规则会匹配所有连接。</div>
       )}

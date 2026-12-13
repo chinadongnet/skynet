@@ -131,7 +131,7 @@ function Wait-Prompt {
 
 function Resolve-SkPrompt {
     param($Prompt, [bool]$Allow, [string]$Duration = 'once', [string]$Scope = 'destination')
-    $null = Sk resolve_prompt @{ prompt_id = $Prompt.prompt_id; allow = $Allow; duration = $Duration; scope = $Scope }
+    $null = Sk resolve_prompt @{ prompt_id = $Prompt.prompt_id; revision = [int64]$Prompt.revision; allow = $Allow; duration = $Duration; scope = $Scope }
 }
 
 function Restart-SkService {

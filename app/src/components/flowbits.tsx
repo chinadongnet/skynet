@@ -178,7 +178,7 @@ export function FlowDetails({ flow, now }: { flow: FlowInfo; now?: number }) {
     <div className="detail">
       <div className="detail-summary">
         <ActionBadge action={flow.action} />
-        <Badge tone={flow.state === 'active' ? 'accent' : 'neutral'}>{flow.state === 'active' ? '活动中' : '已结束'}</Badge>
+        <Badge tone={flow.state === 'active' ? 'accent' : 'neutral'}>{flow.state === 'active' ? '活动中' : flow.state === 'interrupted' ? '跟踪中断，结束时间为最后观测' : '已结束'}</Badge>
         {flow.decrypted && (
           <Badge tone="accent">
             <LockKeyholeOpen size={12} />

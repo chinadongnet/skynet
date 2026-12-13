@@ -170,6 +170,8 @@ export const SCOPE_LABEL: Record<RememberScope, string> = {
 
 export const OUTCOME_LABEL: Record<PromptOutcome, string> = {
   answered: '用户回答',
+  unknown: '没有收到驱动确认',
+  mixed: '组内请求结果不同',
   rule: '由新规则顺带决定',
   timeout: '超时未回答',
   disconnected: '驱动断开，按离线策略处理',

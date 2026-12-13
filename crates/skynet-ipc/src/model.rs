@@ -82,6 +82,8 @@ pub enum FlowState {
     #[default]
     Active,
     Closed,
+    /// 已失去跟踪，结束时间表示最后一次观测。
+    Interrupted,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -361,10 +363,27 @@ pub struct FlowUpdate {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct PromptMember {
+    pub pid: u32,
+    pub local_port: u16,
+    pub remote_ip: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PromptInfo {
     pub prompt_id: u64,
+    /// 组内成员变化时递增，初始为 0。
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default)]
+    pub request_count: u32,
+    /// 有界预览，避免一个繁忙进程撑爆管道消息。
+    #[serde(default)]
+    pub members: Vec<PromptMember>,
+    #[serde(default)]
+    pub awaiting_driver: bool,
     pub created_at: i64,
-    /// 到这个时间还没有回答就按拒绝处理。
+    /// 根据驱动事件时间估计的截止时间，最终裁决以驱动为准。
     pub expires_at: i64,
     pub pid: u32,
     pub app: AppInfo,
@@ -411,6 +430,8 @@ pub enum RememberScope {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PromptAnswer {
     pub prompt_id: u64,
+    #[serde(default)]
+    pub revision: u64,
     pub allow: bool,
     #[serde(default)]
     pub duration: RememberDuration,
@@ -431,6 +452,10 @@ pub enum PromptOutcome {
     Disconnected,
     /// 切回了监控模式，还在等的连接全部放行。
     ModeChanged,
+    /// 未获得判定依据，allowed 仅作旧协议占位。
+    Unknown,
+    /// 同组内存在不同决定。
+    Mixed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -501,6 +526,9 @@ fn default_limit() -> u32 {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FlowQuery {
+    /// 来自统计行的精确分组键，空串也有意义。
+    #[serde(default)]
+    pub group: Option<FlowGroup>,
     #[serde(default)]
     pub from: Option<i64>,
     #[serde(default)]
@@ -533,6 +561,7 @@ pub struct FlowQuery {
 impl Default for FlowQuery {
     fn default() -> Self {
         FlowQuery {
+            group: None,
             from: None,
             to: None,
             app: None,
@@ -565,6 +594,12 @@ pub enum StatsGroup {
     RemoteIp,
     RemotePort,
     Publisher,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlowGroup {
+    pub group_by: StatsGroup,
+    pub key: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

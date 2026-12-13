@@ -357,7 +357,7 @@ fn run(core: Arc<Core>, stop: Arc<AtomicBool>, current: Arc<Mutex<Option<Arc<Dri
         failures = 0;
         tracing::info!(version = format!("{:#x}", link.version), "已连接驱动");
         *current.lock() = Some(link.clone());
-        core.set_backend(link.clone());
+        let epoch = core.set_backend(link.clone());
 
         loop {
             // stop() 可能在我们登记 current 之前就调用过了，这里再看一眼。
@@ -368,7 +368,7 @@ fn run(core: Arc<Core>, stop: Arc<AtomicBool>, current: Arc<Mutex<Option<Arc<Dri
                 Ok(length) => {
                     for event in proto::parse_events(&buffer[..length]) {
                         match event {
-                            Ok(event) => core.handle_event(event),
+                            Ok(event) => core.handle_backend_event(epoch, event),
                             Err(error) => {
                                 tracing::error!(%error, "驱动事件格式错误，丢弃这一批剩下的部分");
                                 break;

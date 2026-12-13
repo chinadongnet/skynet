@@ -17,6 +17,7 @@ fn ask(h: &Harness, id: u64, app: &str) -> PromptAnswer {
         .unwrap();
     PromptAnswer {
         prompt_id: p.prompt_id,
+        revision: p.revision,
         allow: true,
         duration: RememberDuration::Forever,
         scope: RememberScope::App,

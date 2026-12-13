@@ -166,6 +166,10 @@ impl State {
         let now = now_ms();
         let prompt = PromptInfo {
             prompt_id: id,
+            revision: 0,
+            request_count: 1,
+            members: Vec::new(),
+            awaiting_driver: false,
             created_at: now,
             expires_at: now + i64::from(self.settings.pend_timeout_secs) * 1000,
             pid: 9876,

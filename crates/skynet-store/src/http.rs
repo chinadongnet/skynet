@@ -48,9 +48,6 @@ CREATE TABLE IF NOT EXISTS http (
 const SUMMARY_COLUMNS: &str = "id, ts, pid, app_path, app_name, protocol, method, host, path, \
     status, content_type, request_bytes, response_bytes, duration_ms, remote_ip, remote_port";
 
-/// 全文检索最多取这么多条匹配（最新的），再和其他条件一起过滤。
-const TEXT_MATCH_LIMIT: usize = 50_000;
-
 /// 每个正文最多有这么多字节参与全文索引。
 const INDEX_BODY_LIMIT: usize = 256 * 1024;
 
@@ -364,17 +361,19 @@ impl Store {
         let mut clauses: Vec<String> = Vec::new();
         let mut values: Vec<Value> = Vec::new();
 
+        // 只读连接独占临时表。事务同时固定 count 和分页所看到的数据；
+        // 查询结束（包括异常返回）时回滚临时表，不在用户库保留搜索结果。
+        let mut reader = self.read.lock();
+        let conn = reader.transaction()?;
         if let Some(text) = query.text.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-            let ids = self.index.search(text, TEXT_MATCH_LIMIT)?;
-            if ids.is_empty() {
-                return Ok(HttpPage::default());
-            }
-            let list = ids
-                .iter()
-                .map(u64::to_string)
-                .collect::<Vec<_>>()
-                .join(",");
-            clauses.push(format!("id IN ({list})"));
+            conn.execute_batch("CREATE TEMP TABLE text_matches (id BIGINT NOT NULL)")?;
+            let mut appender = conn.appender_to_catalog_and_db("text_matches", "temp", "main")?;
+            self.index.visit_matches(text, |id| {
+                appender.append_row([i64::try_from(id)?])?;
+                Ok(())
+            })?;
+            appender.flush()?;
+            clauses.push("id IN (SELECT id FROM text_matches)".into());
         }
         if let Some(from) = query.from {
             clauses.push("ts >= ?".into());
@@ -407,7 +406,6 @@ impl Store {
             format!(" WHERE {}", clauses.join(" AND "))
         };
 
-        let conn = self.read.lock();
         let total: i64 = conn.query_row(
             &format!("SELECT count(*) FROM http{where_sql}"),
             params_from_iter(values.iter()),

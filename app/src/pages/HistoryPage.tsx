@@ -124,12 +124,14 @@ export function HistoryPage() {
   const [filters, setFilters] = useState<RecordFilters>(NO_FILTERS);
   const [pageSize, setPageSize] = useState(200);
   const [page, setPage] = useState<{ key: string; offset: number }>({ key: '', offset: 0 });
+  const [group, setGroup] = useState<FlowQuery['group']>(null);
   const [groupBy, setGroupBy] = useState<StatsGroup>('app');
   const [statsLimit, setStatsLimit] = useState(50);
   const [selected, setSelected] = useState<FlowInfo | null>(null);
 
   const app = useDebounced(appText.trim(), 350);
-  const debouncedFilters = useDebounced(filters, 350);
+  const delayed = useDebounced(filters, 350);
+  const debouncedFilters = filters === NO_FILTERS ? NO_FILTERS : delayed;
 
   const chooseRange = (next: Range) => {
     setPreset('custom');
@@ -181,6 +183,7 @@ export function HistoryPage() {
       from: range.from,
       to: range.to,
       app: app || null,
+      group,
       host: debouncedFilters.host.trim() || null,
       remote_ip: debouncedFilters.remote_ip.trim() || null,
       remote_port: debouncedFilters.remote_port.trim() && Number.isInteger(port) && port >= 0 && port <= 65535 ? port : null,
@@ -189,7 +192,7 @@ export function HistoryPage() {
       action: debouncedFilters.action || null,
       pid: debouncedFilters.pid.trim() && Number.isInteger(pid) && pid >= 0 ? pid : null,
     };
-  }, [range, app, debouncedFilters]);
+  }, [range, app, group, debouncedFilters]);
   const queryKey = JSON.stringify(flowQuery) + pageSize;
   // 条件一变就回到第一页。
   const offset = page.key === queryKey ? page.offset : 0;
@@ -205,33 +208,13 @@ export function HistoryPage() {
     [range, app, groupBy, statsLimit],
     tab === 'stats',
   );
-  const statRows = stats.data ?? [];
+  const statRows = stats.loading || stats.error || appText.trim() !== app ? [] : stats.data ?? [];
   const statMax = Math.max(1, ...statRows.map((row) => row.bytes_in + row.bytes_out));
 
   const drillDown = (row: StatRow) => {
-    if (groupBy === 'publisher') {
-      toast('info', '连接记录不支持按发布者过滤，无法从这里下钻。');
-      return;
-    }
-    if (row.key === '') {
-      toast('info', '连接记录不支持筛选“没有域名”的连接。');
-      return;
-    }
-    if (groupBy === 'app') setAppText(row.key);
-    else if (groupBy === 'host') setFilters({ ...NO_FILTERS, host: row.key });
-    else if (groupBy === 'remote_ip') setFilters({ ...NO_FILTERS, remote_ip: row.key });
-    else if (groupBy === 'remote_port') {
-      // 统计键是 `tcp/443` 这种形式，要拆开才能填协议和端口过滤。
-      const slash = row.key.lastIndexOf('/');
-      const protocol = slash >= 0 ? row.key.slice(0, slash) : '';
-      const port = slash >= 0 ? row.key.slice(slash + 1) : row.key;
-      const known = protocol === 'tcp' || protocol === 'udp' || protocol === 'icmp' || protocol === 'other';
-      setFilters({
-        ...NO_FILTERS,
-        remote_port: port,
-        protocol: known ? protocol : '',
-      });
-    }
+    setFilters(NO_FILTERS);
+    setGroup({ group_by: groupBy, key: row.key });
+    setPage({ key: '', offset: 0 });
     setTab('records');
   };
 
@@ -353,12 +336,17 @@ export function HistoryPage() {
               连接记录
               {records.data && <span className="tab-count">{formatCount(total)}</span>}
             </button>
-            <button role="tab" aria-selected={tab === 'stats'} className={cx('tab', tab === 'stats' && 'tab-on')} onClick={() => setTab('stats')}>
+            <button role="tab" aria-selected={tab === 'stats'} className={cx('tab', tab === 'stats' && 'tab-on')} onClick={() => { setGroup(null); setTab('stats'); }}>
               分组统计
             </button>
           </div>
           {tab === 'records' ? (
             <div className="filter-row">
+              {group && (
+                <button className="btn btn-ghost btn-sm" onClick={() => setGroup(null)} title="移除精确分组条件">
+                  {STATS_GROUP_LABEL[group.group_by]} = {group.key || '（空）'} ×
+                </button>
+              )}
               {filterInput('host', '域名包含', 150)}
               {filterInput('remote_ip', 'IP 前缀', 124)}
               {filterInput('remote_port', '端口', 70)}
@@ -406,7 +394,7 @@ export function HistoryPage() {
                   </option>
                 ))}
               </select>
-              {groupBy !== 'publisher' && <span className="muted">点一行可以查看那一组的连接记录</span>}
+              <span className="muted">点一行查看该组的精确匹配记录</span>
             </div>
           )}
         </div>

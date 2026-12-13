@@ -525,7 +525,7 @@ export function SettingsPage() {
                   onChange={(offline_policy) => patch({ offline_policy })}
                 />
               </Field>
-              <Field label="记录本机回环连接" hint="是否记录发往 127.0.0.1、::1 的连接。开发时本机服务之间的连接很多，默认不记录。">
+              <Field label="记录本机回环连接" hint="关闭时回环连接不执行规则。开启后默认放行，阻止模式下明确设置的询问规则会弹窗。">
                 <Switch checked={draft.report_loopback} disabled={disabled} onChange={(report_loopback) => patch({ report_loopback })} label="记录本机回环连接" />
               </Field>
             </div>
