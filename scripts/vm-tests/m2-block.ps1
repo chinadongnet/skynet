@@ -8,7 +8,9 @@ param(
     [string]$UrlA = 'https://www.baidu.com',
     [string]$HostA = 'www.baidu.com',
     [string]$UrlB = 'https://cn.bing.com',
-    [string]$DnsServer = '8.8.8.8'
+    [string]$DnsServer = '8.8.8.8',
+    # With a controlled resolver, require its actual answer (not a localized stderr string).
+    [ipaddress]$ExpectedDnsAddress
 )
 
 . (Join-Path $PSScriptRoot 'common.ps1')
@@ -16,13 +18,20 @@ param(
 $curlPath = "$env:SystemRoot\System32\curl.exe"
 $nslookupPath = "$env:SystemRoot\System32\nslookup.exe"
 
+function Test-DnsAnswer([string]$Text) {
+    if ($Text -notmatch 'example\.com') { return $false }
+    if (!$ExpectedDnsAddress) { return $true }
+    $answer = ($Text -split 'example\.com', 2)[1]
+    return ($answer -split '\s+') -contains $ExpectedDnsAddress.IPAddressToString
+}
+
 function Invoke-Nslookup {
     # Returns $true when the server answered. Only stdout is looked at: the
     # answer section names the host, a timeout leaves just the server header.
     # (stderr goes through cmd because Windows PowerShell turns redirected
     # native stderr into terminating errors under ErrorActionPreference=Stop.)
     $text = (& cmd.exe /c "`"$nslookupPath`" -timeout=3 -retry=1 example.com. $DnsServer 2>nul" | Out-String)
-    return ($text -match 'example\.com')
+    return (Test-DnsAnswer $text)
 }
 
 try {
@@ -138,7 +147,7 @@ try {
     if (-not $ns.HasExited) { Stop-Process -Id $ns.Id -Force }
     $text = Get-Content -LiteralPath $out -Raw
     $errText = Get-Content -LiteralPath (Join-Path $env:TEMP 'sknslookup-err.txt') -Raw
-    Check 'udp: pended datagram is re-injected after allow' ($answered -ge 1 -and $text -match 'example\.com' -and -not "$errText".Trim()) "prompts answered=$answered stderr='$("$errText".Trim())'"
+    Check 'udp: pended datagram is re-injected after allow' ($answered -ge 1 -and (Test-DnsAnswer $text) -and ($ExpectedDnsAddress -or -not "$errText".Trim())) "prompts answered=$answered stderr='$("$errText".Trim())'"
     $null = Sk delete_rule @{ id = $udpAsk.id }
 
     # --- offline policy ----------------------------------------------------------
@@ -169,8 +178,17 @@ try {
     Check 'pending connection is settled when the service dies (policy allow)' ($null -ne $prompt -and (Test-HttpOk $code)) "http=$code"
     Restart-SkService
 
-    $stats = (Sk get_status).driver_stats
-    Check 'no pended connection left behind' ($stats.pending_now -eq 0) "pending_now=$($stats.pending_now) started=$($stats.pends_started) timed_out=$($stats.pends_timed_out) failed=$($stats.pends_failed)"
+    # The restarted service may already be handling unrelated background traffic.
+    # First verify that the old curl prompt is gone, then drain new requests in monitor mode.
+    $left = @(Sk list_prompts | Where-Object { $_.app.name -eq 'curl.exe' })
+    Check 'restarted service has no stale curl prompt' ($left.Count -eq 0)
+    Set-SkSettings { param($s) $s.mode = 'monitor' }
+    $until = (Get-Date).AddSeconds(10)
+    do {
+        Start-Sleep -Milliseconds 200
+        $stats = (Sk get_status).driver_stats
+    } while ($stats.pending_now -and (Get-Date) -lt $until)
+    Check 'no pended connection left behind' ($stats -and $stats.pending_now -eq 0 -and @(Sk list_prompts).Count -eq 0) "pending_now=$($stats.pending_now) started=$($stats.pends_started) timed_out=$($stats.pends_timed_out) failed=$($stats.pends_failed)"
 } finally {
     try {
         Clear-UserRules
