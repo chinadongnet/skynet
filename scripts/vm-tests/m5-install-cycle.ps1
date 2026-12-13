@@ -70,6 +70,25 @@ function Check-Removed([string]$Prefix) {
 
 try {
     # --- something to find again later -------------------------------------
+    # A stopped registration must be protected before any install side effect.
+    Stop-Service SkynetService
+    try {
+        $rejected = $false
+        try { & $install -Package $Package -NoDriver -NoStart }
+        catch { $rejected = $_.Exception.Message -like 'SkynetService already exists*' }
+        Check 'duplicate script install rejected before copying files' $rejected ''
+        $exe = Join-Path $Package 'skynet-service.exe'
+        $missing = Join-Path $Package 'missing-driver-for-preflight.sys'
+        if (Test-Path -LiteralPath $missing) { throw 'unexpected test file' }
+        $previous = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            $message = & $exe install --driver $missing --no-start 2>&1 | Out-String
+            $code = $LASTEXITCODE
+        } finally { $ErrorActionPreference = $previous }
+        Check 'duplicate CLI install rejected before driver access' ($code -ne 0 -and $message -match 'SkynetService') ''
+    } finally { Start-Service SkynetService }
+    Check 'existing service reconnects after rejected installs' (Wait-Connected) ''
     Clear-UserRules
     Set-SkSettings { param($s) $s.mode = 'monitor' }
     $t0 = Now-Ms

@@ -172,6 +172,17 @@ fn create_driver_service(binary: &Path) -> Result<()> {
 
 /// 安装：可选地安装驱动，然后把当前这个可执行文件注册为开机自启的服务并启动。
 pub fn install(driver: Option<&Path>, data_dir: Option<&Path>, start: bool) -> Result<()> {
+    let manager = ServiceManager::local_computer(
+        None::<&str>,
+        ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE,
+    )
+    .context("打开服务控制管理器失败（需要管理员权限）")?;
+    // 已注册且停止的服务同样不能覆盖，复制驱动前先检查。创建时仍处理并发注册。
+    match manager.open_service(SERVICE_NAME, ServiceAccess::QUERY_STATUS) {
+        Ok(_) => bail!("服务 {SERVICE_NAME} 已经存在。要重新安装请先运行 uninstall"),
+        Err(error) if os_code(&error) == Some(ERROR_SERVICE_DOES_NOT_EXIST) => {}
+        Err(error) => return Err(error).context("检查现有服务失败"),
+    }
     if let Some(source) = driver {
         if !source.is_file() {
             bail!("找不到驱动文件 {}", source.display());
@@ -190,11 +201,6 @@ pub fn install(driver: Option<&Path>, data_dir: Option<&Path>, start: bool) -> R
         arguments.push(dir.into());
     }
 
-    let manager = ServiceManager::local_computer(
-        None::<&str>,
-        ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE,
-    )
-    .context("打开服务控制管理器失败（需要管理员权限）")?;
     let info = ServiceInfo {
         name: SERVICE_NAME.into(),
         display_name: SERVICE_DISPLAY_NAME.into(),
