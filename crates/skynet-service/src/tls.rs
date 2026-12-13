@@ -248,6 +248,7 @@ impl TlsManager {
 
         TlsStatus {
             active,
+            redirect_uncertain: false,
             ca_generated: generated,
             ca_installed: installed,
             ca_fingerprint: inner.ca.as_ref().map(|ca| ca.fingerprint()),

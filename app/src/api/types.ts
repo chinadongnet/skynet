@@ -24,6 +24,11 @@ export type SignatureState = 'valid' | 'unsigned' | 'invalid' | 'unknown';
 // ---------------------------------------------------------------------------
 
 export interface Status {
+  apply_error?: string | null;
+  cache_pending?: boolean;
+  rules_revision?: number;
+  flushed_revision?: number | null;
+  redirect_receipt?: { confirmed_at: number; scope: TlsScope | null; app_count: number; port_count: number } | null;
   service_version: string;
   /** `driver`（内核驱动）或 `iphlp`（无驱动的开发模式，只能轮询 TCP 连接表）。 */
   backend: string;
@@ -67,6 +72,7 @@ export interface StoreStatus {
 }
 
 export interface TlsStatus {
+  redirect_uncertain?: boolean;
   /** 解密是否正在生效（设置里开启、根证书已安装、代理在运行、驱动已连接）。 */
   active: boolean;
   ca_generated: boolean;
@@ -215,6 +221,7 @@ export interface PromptResolved {
 export type RuleAction = 'allow' | 'block' | 'ask';
 
 export interface Rule {
+  from_prompt?: boolean;
   /** 0 表示尚未保存。 */
   id: number;
   name: string;
@@ -364,7 +371,7 @@ export interface HttpDetail {
 // ---------------------------------------------------------------------------
 
 export interface IpcErrorBody {
-  /** `bad_request`、`not_found`、`unavailable`、`internal`；中继额外会给出 `timeout`。 */
+  /** `bad_request`、`not_found`、`unavailable`、`internal`、`remember_failed`；中继额外会给出 `timeout`。 */
   code: string;
   message: string;
 }

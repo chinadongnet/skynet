@@ -316,6 +316,14 @@ mod tests {
             assert_eq!(reply["id"], 1);
             assert_eq!(reply["result"]["backend"], "driver");
             assert_eq!(reply["result"]["mode"], "monitor");
+            assert_eq!(reply["result"]["rules_revision"], 0);
+            assert_eq!(reply["result"]["cache_pending"], false);
+            std::fs::create_dir(core.paths().rules.with_extension("tmp")).unwrap();
+            let reply = client
+                .call(json!({"id": 2, "method": "save_rule", "params": {"name":"测试写失败"}}))
+                .await;
+            assert_eq!(reply["error"]["code"], "internal");
+            std::fs::remove_dir(core.paths().rules.with_extension("tmp")).unwrap();
 
             // 写错的请求得到带原编号的错误，连接不断。
             let reply = client.call(json!({"id": 7, "method": "no_such_method"})).await;
@@ -345,7 +353,18 @@ mod tests {
                     "name": "放行浏览器", "enabled": true, "action": "allow", "app_path": r"C:\apps\browser.exe"
                 }}))
                 .await;
+            // 应答和状态推送由不同任务发送，两种先后顺序都合法。
+            let other = client.receive().await;
+            let (reply, event) = if reply["type"] == "response" {
+                (reply, other)
+            } else {
+                (other, reply)
+            };
+            assert_eq!(reply["id"], 10);
             assert!(reply["result"]["id"].as_u64().unwrap() >= 1000, "{reply}");
+            assert_eq!(event["event"], "status_changed");
+            assert_eq!(event["data"]["rules_revision"], 1);
+            assert_eq!(event["data"]["flushed_revision"], 1);
             let reply = client.call(json!({"id": 11, "method": "list_active_flows"})).await;
             assert_eq!(reply["result"].as_array().unwrap().len(), 2);
 

@@ -13,7 +13,17 @@ use crate::tls::testing::{deps, Fakes, NullSink};
 // 替身
 // ---------------------------------------------------------------------------
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Operation {
+    Verdict,
+    Config,
+    Flush,
+    Redirect(bool),
+}
+
 struct FakeBackend {
+    failures: Mutex<std::collections::VecDeque<Operation>>,
+    calls: Mutex<Vec<Operation>>,
     kind: &'static str,
     connected: AtomicBool,
     verdicts: Mutex<Vec<proto::Verdict>>,
@@ -23,8 +33,20 @@ struct FakeBackend {
 }
 
 impl FakeBackend {
+    fn attempt(&self, op: Operation) -> Result<()> {
+        self.calls.lock().push(op);
+        let mut queue = self.failures.lock();
+        if queue.front() == Some(&op) {
+            queue.pop_front();
+            anyhow::bail!("injected failure: {op:?}");
+        }
+        Ok(())
+    }
+
     fn new(kind: &'static str) -> Arc<FakeBackend> {
         Arc::new(FakeBackend {
+            failures: Mutex::default(),
+            calls: Mutex::default(),
             kind,
             connected: AtomicBool::new(true),
             verdicts: Mutex::new(Vec::new()),
@@ -60,16 +82,23 @@ impl Backend for FakeBackend {
     fn stats(&self) -> Option<proto::Stats> {
         None
     }
-    fn set_verdict(&self, verdict: proto::Verdict) {
+    fn set_verdict(&self, verdict: proto::Verdict) -> Result<()> {
+        self.attempt(Operation::Verdict)?;
         self.verdicts.lock().push(verdict);
+        Ok(())
     }
-    fn flush_cache(&self) {
+    fn flush_cache(&self) -> Result<()> {
+        self.attempt(Operation::Flush)?;
         self.flushes.fetch_add(1, Ordering::SeqCst);
+        Ok(())
     }
-    fn set_config(&self, config: proto::Config) {
+    fn set_config(&self, config: proto::Config) -> Result<()> {
+        self.attempt(Operation::Config)?;
         self.configs.lock().push(config);
+        Ok(())
     }
     fn set_redirect(&self, config: proto::RedirectConfig, app_hashes: &[u64]) -> Result<()> {
+        self.attempt(Operation::Redirect(config.enabled != 0))?;
         self.redirects.lock().push((config, app_hashes.to_vec()));
         Ok(())
     }
@@ -676,11 +705,11 @@ fn asking_the_user_and_remembering_the_answer() {
     assert_eq!(rule.expires_at, None);
     assert!(!rule.session_only);
 
-    // 两条连接建立后都标着"放行"和这条规则。
+    // 第一批由用户回答，不能追溯为随后才保存的规则命中。
     harness.core.handle_event(established(1, BROWSER, first));
     harness.core.handle_event(established(2, BROWSER, second));
     for flow in harness.core.active_flows() {
-        assert_eq!((flow.action, flow.rule_id), (FlowAction::Allowed, Some(rule.id)));
+        assert_eq!((flow.action, flow.rule_id), (FlowAction::Allowed, None));
     }
 
     // 之后同样的连接不再询问。
@@ -692,6 +721,17 @@ fn asking_the_user_and_remembering_the_answer() {
     ));
     assert_eq!(harness.backend.take_verdicts()[0].verdict, proto::VERDICT_ALLOW);
     assert!(prompt_of(&harness.drain()).is_empty());
+
+    harness.core.handle_event(established(
+        3,
+        BROWSER,
+        tcp_out("192.168.1.5:50002", "93.184.216.34:443"),
+    ));
+    let flows = harness.core.active_flows();
+    assert_eq!(
+        flows.iter().find(|f| f.local_port == 50002).unwrap().rule_id,
+        Some(rule.id)
+    );
 
     // 回答一个已经结束的询问。
     let error = harness
@@ -1175,7 +1215,7 @@ fn decrypting() -> Settings {
         tls: skynet_ipc::TlsSettings {
             enabled: true,
             ports: vec![8443, 443],
-            apps: vec![BROWSER_DOS.into(), r"D:\unknown-volume\x.exe".into()],
+            apps: vec![BROWSER_DOS.into()],
             scope: TlsScope::Only,
             ..skynet_ipc::TlsSettings::default()
         },
@@ -1207,7 +1247,7 @@ fn decryption_needs_a_trusted_ca_before_anything_is_redirected() {
     assert_eq!(redirect.scope, proto::REDIRECT_ONLY);
     assert_eq!(redirect.port_count, 2);
     assert_eq!(&redirect.ports[..2], &[443, 8443]);
-    assert_eq!(hashes, vec![proto::hash_app_id(BROWSER)], "找不到卷的路径被忽略");
+    assert_eq!(hashes, vec![proto::hash_app_id(BROWSER)], "完整的程序范围被下发");
     assert_ne!(harness.backend.last_config().flags & proto::CFG_BLOCK_QUIC, 0);
     let port = status.proxy_port.unwrap();
     assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
@@ -1435,6 +1475,9 @@ fn data_survives_a_restart() {
     let rules = RuleEngine::load(&paths.rules).unwrap();
     assert!(rules.list().iter().any(|saved| saved.id == rule.id));
 }
+
+#[path = "phase_ab_tests.rs"]
+mod phase_ab;
 
 #[path = "review_tests.rs"]
 mod review;

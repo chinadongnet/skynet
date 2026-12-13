@@ -1,3 +1,4 @@
+import { reliableIdentity } from '../lib/remember';
 import { Ban, Check, CornerDownRight, Minimize2, ShieldQuestionMark, TriangleAlert } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -79,11 +80,13 @@ function rememberNote(duration: RememberDuration): string {
 function PromptPanel({ info, armed }: { info: PromptInfo; armed: boolean }) {
   const answering = useStore(promptStore, (state) => state.answering.has(info.prompt_id));
   const error = useStore(promptStore, (state) => state.errors.get(info.prompt_id));
-  const [duration, setDuration] = useState<RememberDuration>(lastDuration);
+  const canRemember = reliableIdentity(info.app.path);
+  const [choice, setDuration] = useState<RememberDuration>(lastDuration);
+  const duration = canRemember ? choice : 'once';
   const [scope, setScope] = useState<RememberScope>('destination');
 
   const answer = (allow: boolean) => {
-    lastDuration = duration;
+    if (canRemember) lastDuration = duration;
     void answerPrompt(info, allow, duration, scope);
   };
 
@@ -169,8 +172,8 @@ function PromptPanel({ info, armed }: { info: PromptInfo; armed: boolean }) {
         <div className="prompt-remember">
           <div className="prompt-remember-row">
             <span className="prompt-remember-label">记住这个决定</span>
-            <Segmented options={DURATION_OPTIONS} value={duration} onChange={setDuration} disabled={answering} />
-            <span className="prompt-remember-note">{rememberNote(duration)}</span>
+            <Segmented options={DURATION_OPTIONS} value={duration} onChange={setDuration} disabled={answering || !canRemember} />
+            <span className="prompt-remember-note">{canRemember ? rememberNote(duration) : '无法确认完整的程序路径，只能决定本次连接。'}</span>
           </div>
           {/* “仅本次”时范围选项也留在原处（只是变灰），免得选了时长之后按钮的位置跟着跳。 */}
           <div className={cx('prompt-scopes', duration === 'once' && 'prompt-scopes-off')}>

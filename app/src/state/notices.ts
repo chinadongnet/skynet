@@ -6,15 +6,16 @@ export interface Toast {
   id: number;
   tone: ToastTone;
   text: string;
+  action?: { label: string; run: () => void };
 }
 
 export const toastStore = createStore<Toast[]>([]);
 
 let nextToastId = 1;
 
-export function toast(tone: ToastTone, text: string, durationMs = tone === 'error' ? 8000 : 4500): void {
+export function toast(tone: ToastTone, text: string, durationMs = tone === 'error' ? 8000 : 4500, action?: Toast['action']): void {
   const id = nextToastId++;
-  toastStore.set((toasts) => [...toasts.slice(-4), { id, tone, text }]);
+  toastStore.set((toasts) => [...toasts.slice(-4), { id, tone, text, action }]);
   setTimeout(() => dismissToast(id), durationMs);
 }
 

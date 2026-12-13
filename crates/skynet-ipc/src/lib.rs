@@ -133,7 +133,7 @@ impl ServerMessage {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IpcError {
-    /// 机器可读的错误类别：`bad_request`、`not_found`、`unavailable`、`internal`。
+    /// 机器可读的错误类别：`bad_request`、`not_found`、`unavailable`、`internal`、`remember_failed`。
     pub code: String,
     /// 给人看的说明。
     pub message: String,
@@ -205,6 +205,29 @@ mod tests {
         assert_eq!(query.limit, 200);
         assert_eq!(query.offset, 0);
         assert!(query.app.is_none());
+    }
+
+    #[test]
+    fn phase_ab_accepts_legacy_status_and_rules() {
+        let mut old = serde_json::to_value(Status::default()).unwrap();
+        for field in [
+            "apply_error",
+            "cache_pending",
+            "rules_revision",
+            "flushed_revision",
+            "redirect_receipt",
+        ] {
+            old.as_object_mut().unwrap().remove(field);
+        }
+        old["tls"].as_object_mut().unwrap().remove("redirect_uncertain");
+        assert_eq!(serde_json::from_value::<Status>(old).unwrap(), Status::default());
+        let mut rule: Rule = serde_json::from_str(r#"{"name":"全局规则"}"#).unwrap();
+        assert!(!rule.from_prompt);
+        rule.from_prompt = true;
+        let wire = serde_json::to_value(&rule).unwrap();
+        assert_eq!(serde_json::from_value::<Rule>(wire).unwrap(), rule);
+        let error = serde_json::to_value(ServerMessage::err(9, "remember_failed", "未保存")).unwrap();
+        assert_eq!(error["error"]["code"], "remember_failed");
     }
 
     #[test]

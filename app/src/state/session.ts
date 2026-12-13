@@ -133,7 +133,7 @@ export async function refreshSettings(): Promise<void> {
 export async function saveSettings(next: Settings): Promise<Settings> {
   const saved = await api.setSettings(next);
   settingsStore.set(saved);
-  void refreshStatus();
+  await refreshStatus();
   return saved;
 }
 

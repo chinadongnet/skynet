@@ -14,10 +14,13 @@ pub fn normalize(mut settings: Settings) -> Settings {
     tls.ports.retain(|&port| port != 0);
     tls.ports.sort_unstable();
     tls.ports.dedup();
-    tls.ports.truncate(MAX_REDIRECT_PORTS);
 
+    // 即使从旧文件载入，也不能把无效的排除项归一化成“解密全部”。
+    let has_blank = tls.apps.iter().any(|path| path.trim().is_empty());
     tls.apps = dedup_trimmed(std::mem::take(&mut tls.apps), true);
-    tls.apps.truncate(MAX_REDIRECT_APPS);
+    if has_blank {
+        tls.apps.push(String::new());
+    }
     tls.bypass_hosts = dedup_trimmed(std::mem::take(&mut tls.bypass_hosts), true)
         .into_iter()
         .map(|host| host.to_ascii_lowercase())
@@ -31,6 +34,25 @@ pub fn normalize(mut settings: Settings) -> Settings {
     retention.plaintext_max_mb = retention.plaintext_max_mb.clamp(16, 1024 * 1024);
 
     settings
+}
+
+/// 绝不截掉名单的尾部，尤其是“所有程序，列表里的除外”。
+pub(crate) fn validate_scope(settings: &Settings) -> Result<()> {
+    let tls = &settings.tls;
+    anyhow::ensure!(
+        !tls.apps.iter().any(|path| path.trim().is_empty()),
+        "解密程序列表中存在空路径"
+    );
+    anyhow::ensure!(
+        tls.ports.len() <= MAX_REDIRECT_PORTS,
+        "解密端口最多 {MAX_REDIRECT_PORTS} 个"
+    );
+    anyhow::ensure!(
+        tls.apps.len() <= MAX_REDIRECT_APPS,
+        "解密程序列表最多 {MAX_REDIRECT_APPS} 项"
+    );
+    anyhow::ensure!(!tls.enabled || !tls.ports.is_empty(), "开启解密至少需要一个有效端口");
+    Ok(())
 }
 
 /// 去掉首尾空白、空项和重复项（可选地不区分大小写），保持原来的顺序。
@@ -88,9 +110,10 @@ mod tests {
 
         let normalized = normalize(settings);
         assert_eq!(normalized.pend_timeout_secs, 1);
-        assert_eq!(normalized.tls.ports.len(), MAX_REDIRECT_PORTS);
+        assert_eq!(normalized.tls.ports.len(), 102);
+        assert!(validate_scope(&normalized).is_err());
         assert_eq!(&normalized.tls.ports[..3], &[443, 1000, 1001]);
-        assert_eq!(normalized.tls.apps, ["C:\\a.exe"]);
+        assert_eq!(normalized.tls.apps, ["C:\\a.exe", ""]);
         assert_eq!(normalized.tls.bypass_hosts, ["*.bank.example"]);
         assert_eq!(normalized.tls.body_limit_bytes, 4096);
         assert_eq!(normalized.retention.flow_hot_days, 1);

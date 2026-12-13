@@ -79,6 +79,30 @@ struct Glob {
     parts: Vec<String>,
 }
 
+/// 自动规则不能把空路径或通配符变成对多个程序的授权。
+pub(crate) fn reliable_identity(path: &str) -> bool {
+    if path.eq_ignore_ascii_case("System") {
+        return true;
+    }
+    if path.trim() != path || path.contains(['*', '?', '/', '\0', '\u{fffd}']) {
+        return false;
+    }
+    let rest = if path.as_bytes().get(1..3) == Some(b":\\") && path.as_bytes()[0].is_ascii_alphabetic() {
+        &path[3..]
+    } else if let Some(unc) = path.strip_prefix(r"\\") {
+        if unc.split('\\').count() < 3 {
+            return false;
+        }
+        unc
+    } else if path.to_ascii_lowercase().starts_with(r"\device\") {
+        &path[8..]
+    } else {
+        return false;
+    };
+    rest.split('\\')
+        .all(|part| !matches!(part, "" | "." | "..") && !part.contains(':'))
+}
+
 fn normalize_path(text: &str) -> String {
     text.trim().replace('/', "\\").to_lowercase()
 }
@@ -272,6 +296,9 @@ impl Compiled {
     /// 校验并规范化一条规则。
     fn new(mut rule: Rule) -> Result<Compiled, RuleError> {
         rule.name = rule.name.trim().to_owned();
+        if rule.from_prompt && !rule.app_path.as_deref().is_some_and(reliable_identity) {
+            return Err(RuleError::Invalid("询问生成的规则必须保留明确的程序路径".into()));
+        }
         rule.app_path = clean(&rule.app_path);
         rule.publisher = clean(&rule.publisher);
         rule.sha256 = clean(&rule.sha256).map(|hash| hash.to_ascii_lowercase());
@@ -371,11 +398,6 @@ impl Compiled {
         true
     }
 
-    /// 除域名以外的条件是否都满足。
-    fn matches_except_host(&self, facts: &Facts<'_>) -> bool {
-        self.matches_except_host_and_identity(facts) && self.matches_identity(facts)
-    }
-
     fn matches_host(&self, facts: &Facts<'_>) -> bool {
         match &self.host {
             None => true,
@@ -456,6 +478,7 @@ struct RuleFile {
     rules: Vec<Rule>,
 }
 
+#[derive(Clone)]
 pub struct RuleEngine {
     /// 按匹配顺序排好。
     rules: Vec<Compiled>,
@@ -581,6 +604,7 @@ impl RuleEngine {
             }
             Rule {
                 builtin: false,
+                from_prompt: existing.from_prompt || rule.from_prompt,
                 created_at: existing.created_at,
                 hits: existing.hits,
                 last_hit_at: existing.last_hit_at,
@@ -698,6 +722,43 @@ impl RuleEngine {
         self.rules
             .iter()
             .any(|compiled| compiled.rule.enabled && compiled.sha256.is_some())
+    }
+
+    /// 合并写盘期间新增的计数。规则增删改、到期和快照持久化已由写入锁串行化。
+    pub(crate) fn merge_hits(&mut self, live: &Self) {
+        let hits: std::collections::HashMap<_, _> = live
+            .rules
+            .iter()
+            .map(|c| (c.rule.id, (c.rule.hits, c.rule.last_hit_at)))
+            .collect();
+        for compiled in &mut self.rules {
+            let rule = &mut compiled.rule;
+            if let Some(&(count, at)) = hits.get(&rule.id) {
+                if count != rule.hits || at != rule.last_hit_at {
+                    rule.hits = count;
+                    rule.last_hit_at = at;
+                    self.dirty = true;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn dirty(&self) -> bool {
+        self.dirty
+    }
+
+    pub(crate) fn restore_dirty(&mut self, previous: &Self) {
+        self.dirty = previous.dirty;
+    }
+
+    /// 仅会话规则发生变化时，无须写持久文件，既有计数仍按原计划写回。
+    pub(crate) fn durable_changed(&self, other: &Self) -> bool {
+        let durable = |rule: &&Compiled| !rule.rule.session_only;
+        self.rules
+            .iter()
+            .filter(durable)
+            .map(|c| &c.rule)
+            .ne(other.rules.iter().filter(durable).map(|c| &c.rule))
     }
 
     /// 有改动时写盘。只在本次运行期间有效的规则不写。

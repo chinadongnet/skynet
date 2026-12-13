@@ -1,3 +1,4 @@
+import { reliableIdentity } from '../lib/remember';
 import { Pencil, Plus, RefreshCw, Search, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useState, type ChangeEvent } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router';
@@ -118,6 +119,10 @@ function RuleEditor({ initial, onClose, onSaved }: { initial: Rule; onClose: () 
   const save = async () => {
     setShowErrors(true);
     if (Object.keys(errors).length > 0) return;
+    if (rule.from_prompt && !reliableIdentity(rule.app_path ?? '')) {
+      setFailure('询问生成的规则需要完整程序路径。如需全局规则，请单独新建。');
+      return;
+    }
     setSaving(true);
     setFailure(null);
     const trimmed = (value: string | null) => (value && value.trim() ? value.trim() : null);
@@ -207,6 +212,9 @@ function RuleEditor({ initial, onClose, onSaved }: { initial: Rule; onClose: () 
       {noConditions && !locked && (
         <div className="callout callout-warn">现在没有填任何条件，这条规则会匹配所有连接。</div>
       )}
+      {!noConditions && !locked && !rule.app_path?.trim() && !rule.publisher?.trim() && !rule.sha256?.trim() && (
+        <div className="callout callout-warn">当前条件适用于所有程序，请核对规则范围。</div>
+      )}
       <div className="form-grid">
         <Field label="程序路径" wide hint="不区分大小写，* 匹配任意一段字符。例如 C:\Program Files\Google\*\chrome.exe、*\git.exe">
           <input className="input mono" placeholder="C:\Program Files\…\app.exe" {...text('app_path')} />
@@ -293,7 +301,8 @@ function RuleEditor({ initial, onClose, onSaved }: { initial: Rule; onClose: () 
 type ActionFilter = 'all' | RuleAction;
 
 export function RulesPage() {
-  const query = useQuery(() => api.listRules(), []);
+  const revision = useStore(statusStore, (status) => status?.rules_revision);
+  const query = useQuery(() => api.listRules(), [revision]);
   const [rules, setRules] = useState<Rule[]>([]);
   const [text, setText] = useState('');
   const [actionFilter, setActionFilter] = useState<ActionFilter>('all');
@@ -312,20 +321,25 @@ export function RulesPage() {
     if (query.data) setRules(query.data);
   }, [query.data]);
 
-  // 回答询问时可能顺带生成了规则，而规则变化没有推送，所以在询问有结果之后重新读一遍。
+  // 旧服务没有规则版本推送，在询问有结果之后重新读取。
   const reload = query.reload;
   useEffect(
     () =>
       subscribePush((push) => {
-        if (push.event === 'prompt_resolved') reload();
+        if (push.event === 'prompt_resolved' && revision === undefined) reload();
       }),
-    [reload],
+    [reload, revision],
   );
 
   // 从实时连接的详情里点“为这个程序新建规则”过来。
   useEffect(() => {
     const fromFlow = (location.state as { fromFlow?: FlowInfo } | null)?.fromFlow;
     if (!fromFlow) return;
+    if (!reliableIdentity(fromFlow.app.path)) {
+      toast('warn', '程序路径不完整，无法从这条连接创建程序规则。');
+      void navigate(location.pathname + location.search, { replace: true, state: null });
+      return;
+    }
     setEditing({
       ...blankRule(),
       name: `${fromFlow.app.name} → ${fromFlow.remote_host ?? fromFlow.remote_ip}`,
@@ -386,6 +400,10 @@ export function RulesPage() {
           <span className="rule-name" title={rule.name}>
             <span className="rule-name-text">{rule.name || <span className="muted">（未命名）</span>}</span>
             {rule.builtin && <Badge tone="accent">内置</Badge>}
+            {rule.from_prompt && <Badge>询问</Badge>}
+            {!rule.builtin && !rule.app_path && !rule.publisher && !rule.sha256 && (
+              <Badge tone="warn" title="没有限定程序身份，请核对这条规则的范围">所有程序</Badge>
+            )}
             {rule.session_only && <Badge title="只在本次服务运行期间有效">会话</Badge>}
           </span>
         ),

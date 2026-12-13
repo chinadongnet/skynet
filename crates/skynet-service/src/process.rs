@@ -724,12 +724,16 @@ impl AppResolver for ProcessInspector {
         chain
     }
 
+    fn refresh_volumes(&self) {
+        *self.volumes.write() = Volumes::load();
+    }
+
     fn app_hash(&self, dos_path: &str) -> Option<u64> {
         if !dos_path.contains('\\') {
             return Some(skynet_proto::hash_app_id(dos_path));
         }
         let nt_path = self.with_volumes(|volumes| volumes.to_nt(dos_path))?;
-        Some(skynet_proto::hash_app_id(&nt_path))
+        Some(skynet_proto::hash_app_id(&nt_path.to_lowercase()))
     }
 }
 

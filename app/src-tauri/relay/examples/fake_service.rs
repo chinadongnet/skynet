@@ -156,6 +156,7 @@ impl State {
             pending_prompts: self.prompts.len() as u64,
             uptime_secs: self.started.elapsed().map(|e| e.as_secs()).unwrap_or(0),
             store: StoreStatus::default(),
+            ..Status::default()
         }
     }
 

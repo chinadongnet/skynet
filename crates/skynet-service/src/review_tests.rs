@@ -2,7 +2,6 @@
 use super::*;
 
 #[test]
-#[ignore = "TODO P03 — 见 TODO.md"]
 fn review_rule_save_reports_failure() {
     let h = Harness::new(block_mode());
     std::fs::create_dir_all(&h.core.paths().rules).unwrap();
@@ -130,7 +129,6 @@ fn review_lost_backend_active_flow() {
 }
 
 #[test]
-#[ignore = "TODO P02 — 见 TODO.md"]
 fn review_unresolvable_tls_exclusion() {
     let h = Harness::new(Settings::default());
     let mut s = decrypting();
@@ -149,7 +147,6 @@ fn review_unresolvable_tls_exclusion() {
 }
 
 #[test]
-#[ignore = "TODO P01 — 见 TODO.md"]
 fn review_remember_requires_app_identity() {
     let h = Harness::new(block_mode());
     h.core.handle_event(connect(

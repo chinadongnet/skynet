@@ -196,23 +196,16 @@ impl Backend for DriverLink {
         proto::read_pod(&buffer[..returned])
     }
 
-    fn set_verdict(&self, verdict: proto::Verdict) {
-        // 请求已经超时或被了结时驱动会返回"找不到"，这是正常的竞争，不用报错。
-        if let Err(error) = self.send(proto::IOCTL_SET_VERDICT, proto::pod_bytes(&verdict), "下发决定") {
-            tracing::debug!(request_id = verdict.request_id, error = format!("{error:#}"), "决定没有送达");
-        }
+    fn set_verdict(&self, verdict: proto::Verdict) -> Result<()> {
+        self.send(proto::IOCTL_SET_VERDICT, proto::pod_bytes(&verdict), "下发决定")
     }
 
-    fn flush_cache(&self) {
-        if let Err(error) = self.send(proto::IOCTL_FLUSH_CACHE, &[], "清空驱动缓存") {
-            tracing::warn!(error = format!("{error:#}"), "清空驱动缓存失败");
-        }
+    fn flush_cache(&self) -> Result<()> {
+        self.send(proto::IOCTL_FLUSH_CACHE, &[], "清空驱动缓存")
     }
 
-    fn set_config(&self, config: proto::Config) {
-        if let Err(error) = self.send(proto::IOCTL_SET_CONFIG, proto::pod_bytes(&config), "下发配置") {
-            tracing::error!(error = format!("{error:#}"), "下发驱动配置失败");
-        }
+    fn set_config(&self, config: proto::Config) -> Result<()> {
+        self.send(proto::IOCTL_SET_CONFIG, proto::pod_bytes(&config), "下发配置")
     }
 
     fn set_redirect(&self, config: proto::RedirectConfig, app_hashes: &[u64]) -> Result<()> {

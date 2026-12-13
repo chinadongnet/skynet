@@ -151,11 +151,16 @@ impl Backend for IphlpBackend {
     fn stats(&self) -> Option<proto::Stats> {
         None
     }
-    fn set_verdict(&self, _verdict: proto::Verdict) {}
-    fn flush_cache(&self) {}
-    fn set_config(&self, config: proto::Config) {
+    fn set_verdict(&self, _verdict: proto::Verdict) -> Result<()> {
+        Ok(())
+    }
+    fn flush_cache(&self) -> Result<()> {
+        Ok(())
+    }
+    fn set_config(&self, config: proto::Config) -> Result<()> {
         self.report_loopback
             .store(config.flags & proto::CFG_REPORT_LOOPBACK != 0, Ordering::Relaxed);
+        Ok(())
     }
     fn set_redirect(&self, _config: proto::RedirectConfig, _app_hashes: &[u64]) -> Result<()> {
         Ok(())
