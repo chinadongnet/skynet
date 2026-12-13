@@ -1435,3 +1435,6 @@ fn data_survives_a_restart() {
     let rules = RuleEngine::load(&paths.rules).unwrap();
     assert!(rules.list().iter().any(|saved| saved.id == rule.id));
 }
+
+#[path = "review_tests.rs"]
+mod review;
