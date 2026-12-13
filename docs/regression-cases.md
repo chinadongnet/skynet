@@ -2,7 +2,7 @@
 
 [开发方案与修复标准](development-plan.md) · [调试与验收手册](hyperv-validation.md)
 
-这九个用例来自 `23c5e8f` 的独立审查副本。测试以建议的正确行为为断言，原版触发断言失败即复现差异。下列代码固定在审查时的版本。阶段 A 起，仓库已收录对应测试，当前分支直接用 cargo test --workspace --locked --no-fail-fast review_ -- --include-ignored 对照全部九项，勿重复追加。本附录保留原始代码，便于重现，修复后请按下表更新测试夹具和边界断言。
+这九个用例来自 `23c5e8f` 的独立审查副本。测试以建议的正确行为为断言，原版触发断言失败即复现差异。下列代码固定在审查时的版本。阶段 A 起，仓库已收录对应测试，当前分支直接用 `cargo test --workspace --locked --no-fail-fast review_ -- --include-ignored` 对照全部九项，结果见 [A、B 实施记录](phase-ab-results.md)，勿重复追加。本附录保留原始代码，便于重现，修复后请按下表更新测试夹具和边界断言。
 
 ## 1. 复现方法
 
