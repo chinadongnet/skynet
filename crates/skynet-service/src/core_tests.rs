@@ -537,6 +537,27 @@ fn rule_changes_flush_the_driver_cache() {
 }
 
 #[test]
+fn driver_loss_notifies_once_and_ends_tracking_without_inventing_a_close() {
+    let mut h = Harness::new(Settings::default());
+    let ep = tcp_out("192.0.2.11:50000", "192.0.2.10:443");
+    h.core.handle_event(established(7, BROWSER, ep));
+    h.drain();
+    h.core.handle_event(Event::Lost { timestamp: 0, count: 84 });
+    assert!(h.core.active_flows().is_empty());
+    let pushes = h.drain();
+    assert!(matches!(
+        pushes.as_slice(),
+        [Push::EventsLost { count: 84 }, Push::FlowClosed(flow)]
+            if flow.state == FlowState::Interrupted
+    ));
+    h.core.handle_event(Event::FlowClosed(stats(7, 1, 2)));
+    h.core.tick(now_ms());
+    let stored = h.stored_flows();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].state, FlowState::Interrupted);
+}
+
+#[test]
 fn startup_dns_seed_survives_first_attach_but_not_backend_replacement() {
     let seed = crate::names::DnsAnswer {
         name: "alpha.e.test".into(),

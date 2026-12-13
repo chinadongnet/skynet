@@ -810,7 +810,7 @@ impl Core {
                 ..
             } => self.on_pend_resolved(request_id, verdict, reason),
             Event::Lost { count, .. } => {
-                tracing::warn!(count, "驱动事件队列溢出");
+                tracing::warn!(count, "驱动事件丢失，活动流跟踪已中断");
                 self.push(Push::EventsLost { count });
                 // 丢失的关闭事件无法重放，旧关联不可再用。仍待裁决的请求由驱动决定。
                 let mut state = self.state.lock();
