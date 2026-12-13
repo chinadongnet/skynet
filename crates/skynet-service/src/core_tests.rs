@@ -149,6 +149,10 @@ impl Harness {
     }
 
     fn with_backend(settings: Settings, kind: &'static str) -> Harness {
+        Self::with_seed(settings, kind, &[])
+    }
+
+    fn with_seed(settings: Settings, kind: &'static str, names: &[crate::names::DnsAnswer]) -> Harness {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
@@ -161,6 +165,7 @@ impl Harness {
         let tls = TlsManager::new(&paths.ca, deps, Arc::new(NullSink));
         let rules = RuleEngine::load(&paths.rules).unwrap();
         let core = Core::new(paths, store, Arc::new(FakeApps), tls, settings, rules);
+        core.seed_names(names);
         let pushes = core.subscribe();
         let backend = FakeBackend::new(kind);
         core.set_backend(backend.clone());
@@ -529,6 +534,35 @@ fn rule_changes_flush_the_driver_cache() {
 
     assert_eq!(harness.core.delete_rule(rule.id).unwrap_err().code, "not_found");
     assert_eq!(harness.core.delete_rule(1).unwrap_err().code, "bad_request", "内置规则不能删");
+}
+
+#[test]
+fn startup_dns_seed_survives_first_attach_but_not_backend_replacement() {
+    let seed = crate::names::DnsAnswer {
+        name: "alpha.e.test".into(),
+        addresses: vec!["192.0.2.10".parse().unwrap()],
+    };
+    let h = Harness::with_seed(block_mode(), "driver", &[seed]);
+    h.core.save_rule(Rule {
+        name: "test domain".into(),
+        enabled: true,
+        action: RuleAction::Block,
+        remote_host: Some("alpha.e.test".into()),
+        ..Rule::default()
+    }).unwrap();
+    let request = |id| connect(
+        proto::ACTION_PENDING, id, BROWSER, tcp_out("192.0.2.11:50000", "192.0.2.10:443"),
+    );
+    h.core.handle_event(request(1));
+    let results = h.backend.take_verdicts();
+    assert_eq!(results.len(), 1, "first request must see the Windows DNS cache");
+    assert_eq!(results[0].verdict, proto::VERDICT_BLOCK);
+
+    let fresh = FakeBackend::new("driver");
+    h.core.set_backend(fresh.clone());
+    h.core.handle_event(request(2));
+    assert!(fresh.take_verdicts().is_empty());
+    assert_eq!(h.core.prompts().len(), 1, "do not carry stale mappings between backends");
 }
 
 #[test]

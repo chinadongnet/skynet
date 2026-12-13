@@ -182,16 +182,12 @@ pub fn run(options: Options, wait: impl FnOnce(&tokio::runtime::Runtime)) -> Res
 
     let _ = core_slot.set(Arc::downgrade(&core));
 
-    // 服务启动之前解析过的名字不会再出现在网络上，从系统的 DNS 缓存里补上，
-    // 否则按域名写的规则对这些地址不起作用。放在后台做，不耽误启动。
-    {
-        let core = core.clone();
-        let _ = std::thread::Builder::new().name("skynet-dnsseed".into()).spawn(move || {
-            let answers = crate::dnscache::read_system_cache();
-            let added = core.seed_names(&answers);
-            tracing::info!(names = answers.len(), addresses = added, "已从系统 DNS 缓存补上域名");
-        });
-    }
+    // 先导入系统已有解析，再接入后端，避免第一条连接抢在缓存初始化之前。
+    // 只查本机缓存，不发网络请求。
+    let answers = crate::dnscache::read_system_cache();
+    let added = core.seed_names(&answers);
+    tracing::info!(names = answers.len(), addresses = added, "已从系统 DNS 缓存补上域名");
+    drop(answers);
 
     let stop = Arc::new(AtomicBool::new(false));
     let capture_stop = Arc::new(AtomicBool::new(false));

@@ -601,7 +601,10 @@ impl Core {
         *epoch += 1;
         {
             let mut state = self.state.lock();
-            self.end_tracking(&mut state);
+            // 首次接入前只有启动时导入的系统 DNS 缓存，没有前一会话要清理。
+            if *epoch > 1 {
+                self.end_tracking(&mut state);
+            }
             *self.backend.write() = backend;
         }
         self.refresh_backend();
