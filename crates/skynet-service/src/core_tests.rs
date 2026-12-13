@@ -457,7 +457,7 @@ fn a_matching_rule_decides_without_asking_and_is_cached_by_the_driver() {
 }
 
 #[test]
-fn loopback_connections_follow_rules_but_are_never_asked_about() {
+fn default_loopback_is_exempt_and_explicit_block_applies() {
     let mut harness = Harness::new(block_mode());
     let endpoints = tcp_out("127.0.0.1:50000", "127.0.0.1:50001");
     let loopback = |request_id: u64| {
@@ -658,8 +658,10 @@ fn asking_the_user_and_remembering_the_answer() {
     assert!(harness.backend.take_verdicts().is_empty(), "没有规则时要等用户决定");
 
     let prompts = prompt_of(&harness.drain());
-    assert_eq!(prompts.len(), 1, "同一个程序到同一个目的地只问一次");
-    let prompt = &prompts[0];
+    assert_eq!(prompts.len(), 2);
+    assert_eq!(prompts[0].prompt_id, prompts[1].prompt_id);
+    let prompt = &prompts[1];
+    assert_eq!((prompt.revision, prompt.request_count), (1, 2));
     assert_eq!(prompt.app.path, BROWSER_DOS);
     assert_eq!(prompt.parents[0].name, "explorer.exe");
     assert_eq!((prompt.remote_ip.as_str(), prompt.remote_port), ("93.184.216.34", 443));
@@ -671,6 +673,7 @@ fn asking_the_user_and_remembering_the_answer() {
         .core
         .resolve_prompt(PromptAnswer {
             prompt_id: prompt.prompt_id,
+            revision: prompt.revision,
             allow: true,
             duration: RememberDuration::Forever,
             scope: RememberScope::Destination,
@@ -738,6 +741,7 @@ fn asking_the_user_and_remembering_the_answer() {
         .core
         .resolve_prompt(PromptAnswer {
             prompt_id: prompt.prompt_id,
+            revision: prompt.revision,
             allow: false,
             duration: RememberDuration::Once,
             scope: RememberScope::Destination,
@@ -761,12 +765,14 @@ fn grouped_prompts_keep_each_connection_remote_address() {
     harness.core.handle_event(connect(proto::ACTION_PENDING, 54, BROWSER, first));
     harness.core.handle_event(connect(proto::ACTION_PENDING, 55, BROWSER, second));
     let prompts = prompt_of(&harness.drain());
-    assert_eq!(prompts.len(), 1, "同一个域名仍然只问一次");
+    assert_eq!(prompts.len(), 2);
+    assert_eq!(prompts[0].prompt_id, prompts[1].prompt_id);
 
     harness
         .core
         .resolve_prompt(PromptAnswer {
             prompt_id: prompts[0].prompt_id,
+            revision: prompts[1].revision,
             allow: true,
             duration: RememberDuration::Once,
             scope: RememberScope::App,
@@ -803,12 +809,14 @@ fn grouped_denials_keep_each_connection_pid_and_local_endpoint() {
         .core
         .handle_event(connect_pid(proto::ACTION_PENDING, 55, 222, BROWSER, second));
     let prompts = prompt_of(&harness.drain());
-    assert_eq!(prompts.len(), 1);
+    assert_eq!(prompts.len(), 2);
+    assert_eq!(prompts[0].prompt_id, prompts[1].prompt_id);
 
     harness
         .core
         .resolve_prompt(PromptAnswer {
             prompt_id: prompts[0].prompt_id,
+            revision: prompts[1].revision,
             allow: false,
             duration: RememberDuration::Once,
             scope: RememberScope::App,
@@ -842,6 +850,7 @@ fn denying_once_blocks_without_creating_a_rule() {
         .core
         .resolve_prompt(PromptAnswer {
             prompt_id: prompt.prompt_id,
+            revision: prompt.revision,
             allow: false,
             duration: RememberDuration::Once,
             scope: RememberScope::App,
@@ -888,6 +897,7 @@ fn remembered_answers_follow_the_chosen_scope_and_duration() {
         .core
         .resolve_prompt(PromptAnswer {
             prompt_id: prompt.prompt_id,
+            revision: prompt.revision,
             allow: false,
             duration: RememberDuration::Minutes15,
             scope: RememberScope::Host,
@@ -918,6 +928,7 @@ fn remembered_answers_follow_the_chosen_scope_and_duration() {
         .core
         .resolve_prompt(PromptAnswer {
             prompt_id: prompt.prompt_id,
+            revision: prompt.revision,
             allow: true,
             duration: RememberDuration::Session,
             scope: RememberScope::App,
@@ -1088,7 +1099,7 @@ fn losing_the_driver_ends_every_prompt_and_falls_back_to_monitor() {
         vec![PromptResolved {
             prompt_id: prompt.prompt_id,
             allowed: false,
-            reason: PromptOutcome::Disconnected,
+            reason: PromptOutcome::Unknown,
         }]
     );
     let status = pushes
@@ -1475,6 +1486,9 @@ fn data_survives_a_restart() {
     let rules = RuleEngine::load(&paths.rules).unwrap();
     assert!(rules.list().iter().any(|saved| saved.id == rule.id));
 }
+
+#[path = "phase_cd_tests.rs"]
+mod phase_cd;
 
 #[path = "phase_ab_tests.rs"]
 mod phase_ab;

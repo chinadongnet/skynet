@@ -1,4 +1,4 @@
-// 23c5e8f 审查回归，按 review_ 过滤。待修项单独用 --ignored 执行。
+// 23c5e8f 审查回归，按 review_ 过滤。已纳入默认测试。
 use super::*;
 
 #[test]
@@ -13,7 +13,6 @@ fn review_rule_save_reports_failure() {
 }
 
 #[test]
-#[ignore = "TODO P06 — 见 TODO.md"]
 fn review_partial_group_shows_pending_endpoint() {
     let h = Harness::new(block_mode());
     for (id, pid, ip, port) in [(54, 111, 34, 50000), (55, 222, 35, 50001)] {
@@ -44,7 +43,6 @@ fn review_partial_group_shows_pending_endpoint() {
 }
 
 #[test]
-#[ignore = "TODO P05 — 见 TODO.md"]
 fn review_explicit_ask_loopback() {
     let h = Harness::new(Settings {
         report_loopback: true,
@@ -82,7 +80,6 @@ fn review_explicit_ask_loopback() {
 }
 
 #[test]
-#[ignore = "TODO P04 — 见 TODO.md"]
 fn review_late_verdict_status() {
     let mut h = Harness::new(block_mode());
     h.core.handle_event(connect(
@@ -93,14 +90,19 @@ fn review_late_verdict_status() {
     ));
     let p = h.core.prompts().remove(0);
     h.drain();
-    h.core
+    // 驱动已从等待队列取走请求，但超时事件尚未送达。
+    h.backend.failures.lock().push_back(Operation::Verdict);
+    let error = h.core
         .resolve_prompt(PromptAnswer {
             prompt_id: p.prompt_id,
+            revision: p.revision,
             allow: true,
             duration: RememberDuration::Once,
             scope: RememberScope::App,
         })
-        .unwrap();
+        .unwrap_err();
+    assert_eq!(error.code, "unavailable");
+    assert!(resolved_of(&h.drain()).is_empty());
     h.core.handle_event(Event::PendResolved {
         timestamp: 0,
         request_id: 91,
@@ -111,7 +113,6 @@ fn review_late_verdict_status() {
 }
 
 #[test]
-#[ignore = "TODO P07 — 见 TODO.md"]
 fn review_lost_backend_active_flow() {
     let h = Harness::new(block_mode());
     h.core.handle_event(established(
@@ -163,6 +164,7 @@ fn review_remember_requires_app_identity() {
     };
     let a = PromptAnswer {
         prompt_id: p.prompt_id,
+        revision: p.revision,
         allow: true,
         duration: RememberDuration::Forever,
         scope: RememberScope::App,

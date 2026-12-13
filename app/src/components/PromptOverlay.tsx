@@ -50,8 +50,9 @@ export function Countdown({ info, compact }: { info: PromptInfo; compact?: boole
   const remaining = info.expires_at - now;
   const seconds = Math.max(0, Math.ceil(remaining / 1000));
   const urgent = remaining < 10_000;
+  if (info.awaiting_driver) return <span className="countdown-compact">等待驱动确认</span>;
   if (compact) {
-    return <span className={cx('countdown-compact', urgent && 'countdown-urgent')}>{remaining > 0 ? `${seconds} 秒` : '已超时'}</span>;
+    return <span className={cx('countdown-compact', urgent && 'countdown-urgent')}>{remaining > 0 ? `${seconds} 秒` : '待确认'}</span>;
   }
   return (
     <div className={cx('countdown', urgent && 'countdown-urgent')}>
@@ -61,10 +62,10 @@ export function Countdown({ info, compact }: { info: PromptInfo; compact?: boole
       <div className="countdown-text" role="timer">
         {remaining > 0 ? (
           <>
-            还剩 <b>{seconds}</b> 秒，到时间没有回答将按<b>拒绝</b>处理
+            预计还剩 <b>{seconds}</b> 秒，超时通常按<b>拒绝</b>处理
           </>
         ) : (
-          '已经超时，正在等待服务确认结果…'
+          '已到预计期限，等待驱动确认…'
         )}
       </div>
     </div>
@@ -91,7 +92,8 @@ function PromptPanel({ info, armed }: { info: PromptInfo; armed: boolean }) {
   };
 
   const suspicious = info.app.signature === 'invalid' || info.app.signature === 'unsigned';
-  const disabled = !armed || answering;
+  const now = useNow(250);
+  const disabled = !armed || answering || info.awaiting_driver || now >= info.expires_at;
   const scopes = scopeOptions(info);
 
   // 三段：上面（倒计时、谁要连哪里）和下面（记住选项、两个按钮）始终可见，
@@ -115,6 +117,14 @@ function PromptPanel({ info, armed }: { info: PromptInfo; armed: boolean }) {
             </span>
           </div>
         </div>
+        {(info.request_count ?? 1) > 1 && (
+          <details>
+            <summary>本次决定涉及 {info.request_count} 条连接，展开查看前 16 条</summary>
+            {info.members?.map((member, i) => (
+              <div className="mono" key={i}>PID {member.pid} · 本地端口 {member.local_port} · {member.remote_ip}</div>
+            ))}
+          </details>
+        )}
         {suspicious && (
           <div className={cx('callout', info.app.signature === 'invalid' ? 'callout-danger' : 'callout-warn')}>
             <TriangleAlert size={16} />
@@ -232,7 +242,7 @@ export function PromptOverlay() {
     setArmed(false);
     const timer = setTimeout(() => setArmed(true), ARM_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [currentId, visible]);
+  }, [currentId, current?.revision, visible]);
 
   // 这个 effect 必须排在下面那个抢焦点的 effect 前面：先记下原来的焦点在哪里，
   // 弹层消失之后还回去（比如还给正在填的对话框）。
@@ -284,7 +294,7 @@ export function PromptOverlay() {
         </header>
         <div className="prompt-shell-body">
           {/* key：换到另一个询问时重置面板里的选择状态 */}
-          <PromptPanel key={current.prompt_id} info={current} armed={armed} />
+          <PromptPanel key={current.prompt_id + '-' + (current.revision ?? 0)} info={current} armed={armed} />
           {queue.length > 1 && (
             <aside className="prompt-queue" aria-label="等待中的询问">
               <div className="prompt-queue-title">等待队列</div>

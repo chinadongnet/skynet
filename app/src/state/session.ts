@@ -9,7 +9,6 @@ import {
   addPrompt,
   beginPromptSync,
   bufferPromptPush,
-  cancelPromptSync,
   dropAllPrompts,
   endPromptSync,
   promptResolved,
@@ -65,6 +64,12 @@ function dispatchPush(push: Push): void {
       break;
     case 'events_lost':
       noteEventsLost(push.data.count);
+      if (!resyncTimer) {
+        resyncTimer = setTimeout(() => {
+          resyncTimer = undefined;
+          if (connectionStore.get().connected) void resync();
+        }, 500);
+      }
       break;
     case 'http_captured':
       break;
@@ -73,6 +78,7 @@ function dispatchPush(push: Push): void {
 }
 
 let syncGeneration = 0;
+let resyncTimer: ReturnType<typeof setTimeout> | undefined;
 
 /**
  * 取一遍服务当前的全貌：状态、设置、活动流、等待中的询问。
@@ -82,31 +88,34 @@ export async function resync(): Promise<void> {
   const generation = ++syncGeneration;
   flowStore.beginSync();
   const promptGeneration = beginPromptSync();
+  // 短时询问独立同步，活动流快照慢或失败时仍及时显示并回放推送。
+  const syncPrompts = async () => {
+    try {
+      const prompts = await api.listPrompts();
+      if (generation === syncGeneration) replacePrompts(prompts);
+    } finally {
+      endPromptSync(promptGeneration);
+    }
+  };
+  const syncState = async () => {
+    try {
+      const [status, settings, flows] = await Promise.all([
+        api.getStatus(), api.getSettings(), api.listActiveFlows(),
+      ]);
+      if (generation !== syncGeneration) return;
+      statusStore.set(status);
+      settingsStore.set(settings);
+      flowStore.applySnapshot(flows);
+    } catch (error) {
+      if (generation === syncGeneration) flowStore.endSync();
+      throw error;
+    }
+  };
   try {
-    const [status, settings, flows, prompts] = await Promise.all([
-      api.getStatus(),
-      api.getSettings(),
-      api.listActiveFlows(),
-      api.listPrompts(),
-    ]);
-    if (generation !== syncGeneration) {
-      cancelPromptSync(promptGeneration);
-      return;
-    }
-    statusStore.set(status);
-    settingsStore.set(settings);
-    flowStore.applySnapshot(flows);
-    replacePrompts(prompts);
-    endPromptSync(promptGeneration);
+    await Promise.all([syncPrompts(), syncState()]);
   } catch (error) {
-    if (generation !== syncGeneration) {
-      cancelPromptSync(promptGeneration);
-      return;
-    }
-    flowStore.endSync();
-    cancelPromptSync(promptGeneration);
-    if (connectionStore.get().connected) {
-      toast('error', `读取服务状态失败：${errorMessage(error)}`);
+    if (generation === syncGeneration && connectionStore.get().connected) {
+      toast('error', '读取服务状态失败：' + errorMessage(error));
     }
   }
 }
@@ -145,7 +154,7 @@ function onConnection(state: ConnectionState): void {
   } else if (!state.connected && previous.connected) {
     syncGeneration += 1;
     flowStore.endSync();
-    // 断开之后服务会按离线策略处理挂起的连接，这些询问已经回答不了了。
+    // 窗口断线不代表驱动断线。重连后重新读取仍在等待的询问。
     dropAllPrompts();
   }
 }

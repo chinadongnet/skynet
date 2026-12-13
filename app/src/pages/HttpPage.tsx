@@ -580,6 +580,7 @@ export function HttpPage() {
               value={filters.text}
               onChange={(event) => patch({ text: event.target.value })}
               aria-label="全文检索"
+              title="检索所有命中的已索引记录。每个正文只索引前 256 KiB。"
             />
             <span className="search-help" title={'多个词之间是“与”的关系：每个词都要出现。\n用双引号括起来表示短语，例如 "access token"。'}>
               <CircleQuestionMark size={14} />

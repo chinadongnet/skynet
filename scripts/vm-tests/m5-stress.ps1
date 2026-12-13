@@ -116,7 +116,7 @@ try {
                     if (-not $prompt) { continue }
                     $duration = @('once', 'once', 'minutes15', 'session')[$random.Next(4)]
                     $scope = @('destination', 'host', 'app')[$random.Next(3)]
-                    $null = Try-Sk resolve_prompt @{ prompt_id = $prompt.prompt_id; allow = ($random.Next(2) -eq 0); duration = $duration; scope = $scope }
+                    $null = Try-Sk resolve_prompt @{ prompt_id = $prompt.prompt_id; revision = [int64]$prompt.revision; allow = ($random.Next(2) -eq 0); duration = $duration; scope = $scope }
                     $counts.answers++
                 }
             }

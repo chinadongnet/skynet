@@ -178,12 +178,12 @@ impl IphlpTask {
             report_loopback: AtomicBool::new(false),
             stop: AtomicBool::new(false),
         });
-        core.set_backend(backend.clone());
+        let epoch = core.set_backend(backend.clone());
         let thread = {
             let backend = backend.clone();
             std::thread::Builder::new()
                 .name("skynet-iphlp".into())
-                .spawn(move || run(core, backend))
+                .spawn(move || run(core, backend, epoch))
                 .expect("创建线程失败")
         };
         IphlpTask {
@@ -206,7 +206,7 @@ impl Drop for IphlpTask {
     }
 }
 
-fn run(core: Arc<Core>, backend: Arc<IphlpBackend>) {
+fn run(core: Arc<Core>, backend: Arc<IphlpBackend>, epoch: u64) {
     let mut known: HashMap<Row, u64> = HashMap::new();
     let mut next_id = 1u64;
     while !backend.stop.load(Ordering::SeqCst) {
@@ -216,7 +216,7 @@ fn run(core: Arc<Core>, backend: Arc<IphlpBackend>) {
         let gone: Vec<Row> = known.keys().filter(|row| !current.contains_key(row)).copied().collect();
         for row in gone {
             if let Some(flow_id) = known.remove(&row) {
-                core.handle_event(Event::FlowClosed(EventFlowStats {
+                core.handle_backend_event(epoch, Event::FlowClosed(EventFlowStats {
                     header: EventHeader::default(),
                     flow_id,
                     ..EventFlowStats::default()
@@ -235,7 +235,7 @@ fn run(core: Arc<Core>, backend: Arc<IphlpBackend>) {
             let flow_id = next_id;
             next_id += 1;
             known.insert(row, flow_id);
-            core.handle_event(Event::FlowEstablished(FlowEvent {
+            core.handle_backend_event(epoch, Event::FlowEstablished(FlowEvent {
                 timestamp: 0,
                 flags: if loopback { proto::EVF_LOOPBACK } else { 0 },
                 flow_id,

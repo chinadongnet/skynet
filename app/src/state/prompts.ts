@@ -18,12 +18,15 @@ type PromptPush = Extract<Push, { event: 'prompt' | 'prompt_resolved' }>;
 /** 重新同步期间收到的询问推送，等快照到位后再放进去。 */
 let promptSyncing = false;
 let promptSyncGeneration = 0;
+let session = 0;
 let promptPushBuffer: PromptPush[] = [];
 
 /** 一个询问的结局，留在“拦截询问”页的记录里（只在本次打开界面期间）。 */
 export interface PromptLogEntry {
   info: PromptInfo;
+  session: number;
   allowed: boolean;
+  intent?: boolean;
   /** `unknown`：过了期限却没有收到 prompt_resolved（例如推送丢了）。 */
   reason: PromptOutcome | 'unknown';
   at: number;
@@ -43,7 +46,8 @@ export interface PromptState {
 
 const LOG_LIMIT = 200;
 /** 过了期限还没有结果的询问，再等这么久就当它已经没了。 */
-const EXPIRY_GRACE_MS = 4000;
+const EXPIRY_GRACE_MS = 8000;
+const intents = new Map<number, boolean>();
 
 export const promptStore = createStore<PromptState>({
   queue: [],
@@ -67,27 +71,42 @@ function mapWithout<T>(map: ReadonlyMap<number, T>, id: number): ReadonlyMap<num
   return next;
 }
 
-function remove(state: PromptState, id: number, entry?: Omit<PromptLogEntry, 'info' | 'at'>): PromptState {
+function remove(state: PromptState, id: number, entry?: Omit<PromptLogEntry, 'info' | 'at' | 'session'>): PromptState {
   const info = state.queue.find((item) => item.prompt_id === id);
   if (!info) return state;
+  const intent = intents.get(id);
+  intents.delete(id);
   return {
     ...state,
     queue: state.queue.filter((item) => item.prompt_id !== id),
     answering: setWithout(state.answering, id),
     errors: mapWithout(state.errors, id),
-    log: entry ? [{ info, at: Date.now(), ...entry }, ...state.log].slice(0, LOG_LIMIT) : state.log,
+    log: entry ? [{ info, session, intent, at: Date.now(), ...entry }, ...state.log].slice(0, LOG_LIMIT) : state.log,
   };
 }
 
 export function addPrompt(info: PromptInfo): void {
   promptStore.set((state) => {
-    if (state.queue.some((item) => item.prompt_id === info.prompt_id)) return state;
+    const previous = state.queue.find((item) => item.prompt_id === info.prompt_id);
+    if (previous) {
+      if ((previous.revision ?? 0) >= (info.revision ?? 0)) return state;
+      return { ...state, queue: state.queue.map((item) => item === previous ? info : item) };
+    }
     return { ...state, queue: [...state.queue, info], collapsed: false };
   });
 }
 
 export function promptResolved(resolved: PromptResolved): void {
-  promptStore.set((state) => remove(state, resolved.prompt_id, { allowed: resolved.allowed, reason: resolved.reason }));
+  promptStore.set((state) => {
+    const next = remove(state, resolved.prompt_id, { allowed: resolved.allowed, reason: resolved.reason });
+    if (next !== state) return next;
+    // 列表校准或本地超时可能先于权威推送，允许补全同一条未知记录。
+    const index = state.log.findIndex((e) => e.session === session && e.info.prompt_id === resolved.prompt_id);
+    if (index < 0 || state.log[index].reason !== 'unknown') return state;
+    const log = [...state.log];
+    log[index] = { ...log[index], allowed: resolved.allowed, reason: resolved.reason };
+    return { ...state, log };
+  });
 }
 
 /** 重新同步：以服务给的列表为准。 */
@@ -98,10 +117,13 @@ export function replacePrompts(list: PromptInfo[]): void {
     for (const item of state.queue) {
       if (!known.has(item.prompt_id)) next = remove(next, item.prompt_id, { allowed: false, reason: 'unknown' });
     }
-    const have = new Set(next.queue.map((item) => item.prompt_id));
-    const added = list.filter((item) => !have.has(item.prompt_id));
-    if (added.length === 0) return next;
-    return { ...next, queue: [...next.queue, ...added].sort((a, b) => a.created_at - b.created_at), collapsed: false };
+    const current = new Map(next.queue.map((item) => [item.prompt_id, item]));
+    const queue = list.map((item) => {
+      const old = current.get(item.prompt_id);
+      return old && (old.revision ?? 0) > (item.revision ?? 0) ? old : item;
+    });
+    return { ...next, queue: queue.sort((a, b) => a.created_at - b.created_at),
+      collapsed: queue.length > current.size ? false : next.collapsed };
   });
 }
 
@@ -109,7 +131,6 @@ export function replacePrompts(list: PromptInfo[]): void {
 export function beginPromptSync(): number {
   const generation = ++promptSyncGeneration;
   promptSyncing = true;
-  promptPushBuffer = [];
   return generation;
 }
 
@@ -134,14 +155,7 @@ export function endPromptSync(generation: number): void {
   }
 }
 
-/** 同步失败或被更新的一次同步取代：丢掉攒着的推送。 */
-export function cancelPromptSync(generation: number): void {
-  if (generation !== promptSyncGeneration) return;
-  promptSyncing = false;
-  promptPushBuffer = [];
-}
-
-/** 与服务断开：这些询问已经没法回答了。 */
+// 下一次连接可能复用旧编号，迟到的应答不得改写新会话。
 export function dropAllPrompts(): void {
   promptSyncGeneration += 1;
   promptSyncing = false;
@@ -151,6 +165,7 @@ export function dropAllPrompts(): void {
     for (const item of state.queue) next = remove(next, item.prompt_id, { allowed: false, reason: 'unknown' });
     return next;
   });
+  session += 1;
 }
 
 export function setPromptsCollapsed(collapsed: boolean): void {
@@ -164,17 +179,27 @@ export async function answerPrompt(
   scope: RememberScope,
 ): Promise<void> {
   const id = info.prompt_id;
+  if (promptStore.get().answering.has(id) || info.awaiting_driver) return;
+  const requestSession = session;
   const answeredAt = Date.now();
+  intents.set(id, allow);
   promptStore.set((state) => ({
     ...state,
     answering: new Set(state.answering).add(id),
     errors: mapWithout(state.errors, id),
   }));
   try {
-    await api.resolvePrompt({ prompt_id: id, allow, duration, scope });
-    // 正常情况下 prompt_resolved 推送会把它移走；这里兜底，免得推送丢了之后它一直挂着。
-    promptStore.set((state) => remove(state, id, { allowed: allow, reason: 'answered' }));
+    await api.resolvePrompt({ prompt_id: id, revision: info.revision ?? 0, allow, duration, scope });
+    if (requestSession !== session) return;
+    // 命令应答和终态推送可以乱序。只核对本次询问，避免覆盖其他刚到的消息。
+    if (promptStore.get().queue.some((p) => p.prompt_id === id)) {
+      const list = await api.listPrompts();
+      if (requestSession !== session) return;
+      const pending = list.find((p) => p.prompt_id === id);
+      if (!pending) promptStore.set((s) => remove(s, id, { allowed: false, reason: 'unknown' }));
+    }
   } catch (error) {
+    if (requestSession !== session) return;
     if (error instanceof ApiError && error.code === 'remember_failed') {
       // 本次裁决已被接受，保存失败不能重发裁决。推送可能先于应答移除了弹窗。
       promptStore.set((state) => remove(state, id, { allowed: allow, reason: 'answered' }));
@@ -201,11 +226,21 @@ export async function answerPrompt(
       });
       return;
     }
+    if (error instanceof ApiError && error.code === 'stale_prompt') {
+      intents.delete(id);
+      try {
+        const latest = (await api.listPrompts()).find((p) => p.prompt_id === id);
+        if (requestSession !== session) return;
+        if (latest && promptStore.get().queue.some((p) => p.prompt_id === id)) addPrompt(latest);
+      } catch { /* 仍可通过服务推送或重连校准 */ }
+    }
+    if (requestSession !== session) return;
     if (error instanceof ApiError && error.code === 'not_found') {
       // 回答之前它已经有了结果（多半是超时）。
       promptStore.set((state) => remove(state, id, { allowed: false, reason: 'unknown' }));
       return;
     }
+    if (!promptStore.get().queue.some((item) => item.prompt_id === id)) return;
     promptStore.set((state) => ({
       ...state,
       answering: setWithout(state.answering, id),
@@ -214,7 +249,7 @@ export async function answerPrompt(
   }
 }
 
-// 过了期限的询问：服务会按拒绝处理并推送结果；万一结果没到，稍等一下自己清掉。
+// 断线或推送丢失时仅标记未知，本地计时不能证明驱动的裁决。
 setInterval(() => {
   const state = promptStore.get();
   if (state.queue.length === 0) return;
