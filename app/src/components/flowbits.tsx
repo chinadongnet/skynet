@@ -1,3 +1,4 @@
+import { reliableIdentity } from '../lib/remember';
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -249,9 +250,9 @@ export function FlowDetails({ flow, now }: { flow: FlowInfo; now?: number }) {
       </Section>
 
       <div className="detail-actions">
-        <Link className="btn" to="/rules" state={{ fromFlow: flow }}>
-          为这个程序新建规则
-        </Link>
+        {reliableIdentity(flow.app.path) ? (
+          <Link className="btn" to="/rules" state={{ fromFlow: flow }}>为这个程序新建规则</Link>
+        ) : <span className="muted">无法确认程序路径，不能从此连接创建规则。</span>}
         <Link className="btn" to={`/history?app=${encodeURIComponent(flow.app.path)}`}>
           这个程序的历史记录
         </Link>

@@ -112,6 +112,19 @@ pub struct Status {
     /// 驱动版本，形如 `1.0`。
     pub driver_version: Option<String>,
     pub driver_stats: Option<DriverStats>,
+    /// 某一步没有得到驱动确认。旧客户端仍可读取其余字段。
+    #[serde(default)]
+    pub apply_error: Option<String>,
+    #[serde(default)]
+    pub cache_pending: bool,
+    #[serde(default)]
+    pub rules_revision: u64,
+    /// 最近一次成功清空驱动缓存时的服务内版本。切换后端后重新确认。
+    #[serde(default)]
+    pub flushed_revision: Option<u64>,
+    /// 当前驱动最近一次确认的重定向配置摘要，关闭失败时保留上次回执。
+    #[serde(default)]
+    pub redirect_receipt: Option<RedirectReceipt>,
     /// 当前实际生效的模式。没有驱动时无法拦截，恒为 `monitor`。
     pub mode: Mode,
     pub tls: TlsStatus,
@@ -119,6 +132,14 @@ pub struct Status {
     pub pending_prompts: u64,
     pub uptime_secs: u64,
     pub store: StoreStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct RedirectReceipt {
+    pub confirmed_at: i64,
+    pub scope: Option<TlsScope>,
+    pub app_count: u32,
+    pub port_count: u16,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -151,6 +172,9 @@ pub struct StoreStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct TlsStatus {
+    /// 关闭重定向未获确认。即使 active 为 false，旧配置仍可能生效。
+    #[serde(default)]
+    pub redirect_uncertain: bool,
     /// 解密是否正在生效（设置里开启、根证书已安装、代理在运行、驱动已连接）。
     pub active: bool,
     /// 本机是否已经生成了根证书。
@@ -441,6 +465,8 @@ pub struct Rule {
 
     /// 程序路径，不区分大小写，`*` 匹配任意一段字符。
     pub app_path: Option<String>,
+    /// 由询问生成的规则必须始终限定程序。
+    pub from_prompt: bool,
     /// 签名者。只匹配签名有效的程序。
     pub publisher: Option<String>,
     /// 文件 SHA-256（十六进制）。

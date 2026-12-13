@@ -9,6 +9,7 @@
  * 不代表真实服务的行为。除了 `client.ts` 按需加载之外，界面的其他部分不依赖这个文件。
  */
 
+import { reliableIdentity, rememberedRule } from '../lib/remember';
 import {
   ApiError,
   type ConnectionState,
@@ -1108,6 +1109,9 @@ class MockService implements Transport, MockControl {
     const clampInt = (value: number, min: number, max: number) =>
       Math.min(max, Math.max(min, Math.round(Number(value) || 0)));
     const cleanList = (items: string[]) => [...new Set(items.map((item) => item.trim()).filter(Boolean))];
+    if (new Set(next.tls.ports).size > 16 || cleanList(next.tls.apps).length > 1024) {
+      throw new ApiError('bad_request', '解密范围超出上限');
+    }
     const wasBlock = this.effectiveMode() === 'block';
     this.settings = {
       mode: next.mode === 'block' ? 'block' : 'monitor',
@@ -1243,8 +1247,13 @@ class MockService implements Transport, MockControl {
 
   private saveRule(input: Rule): Rule {
     if (!input || typeof input !== 'object') throw new ApiError('bad_request', '规则的格式不对');
+    const from_prompt = input.from_prompt || this.rules.some((r) => r.id === input.id && r.from_prompt);
+    if (from_prompt && !reliableIdentity(input.app_path ?? '')) {
+      throw new ApiError('bad_request', '询问生成的规则需要完整程序路径');
+    }
     const blank = (value: string | null | undefined) => (value && value.trim() ? value.trim() : null);
     const conditions = {
+      from_prompt,
       app_path: blank(input.app_path),
       publisher: blank(input.publisher),
       sha256: blank(input.sha256)?.toLowerCase() ?? null,
@@ -1653,32 +1662,15 @@ class MockService implements Transport, MockControl {
     const duration = answer.duration ?? 'once';
     const scope = answer.scope ?? 'destination';
     const info = pending.info;
-    let rule: Rule | null = null;
-    if (duration !== 'once') {
-      const where = info.remote_host ?? info.remote_ip;
-      const conditions: Partial<Rule> = { app_path: info.app.path, direction: info.direction };
-      if (scope !== 'app') {
-        if (info.remote_host) conditions.remote_host = info.remote_host;
-        else conditions.remote_ip = info.remote_ip;
-        if (scope === 'destination') {
-          conditions.remote_ports = String(info.remote_port);
-          conditions.protocol = info.protocol;
-        }
-      }
-      const verb = answer.allow ? '允许' : '阻止';
-      const what = scope === 'app' ? '所有连接' : scope === 'host' ? where : `${where}:${info.remote_port}`;
-      rule = this.makeRule({
-        name: `${verb} ${info.app.name} → ${what}`,
-        action: answer.allow ? 'allow' : 'block',
-        expires_at: duration === 'minutes15' ? Date.now() + 15 * 60_000 : duration === 'hour1' ? Date.now() + 3_600_000 : null,
-        session_only: duration === 'session',
-        hits: 1,
-        last_hit_at: Date.now(),
-        ...conditions,
-      });
+    const rule = rememberedRule(info, answer.allow, duration, scope, Date.now());
+    if (rule) {
+      rule.id = this.nextRuleId++;
       this.rules.push(rule);
     }
-    this.finishPrompt(pending, answer.allow, 'answered', rule?.id ?? null);
+    this.finishPrompt(pending, answer.allow, 'answered');
+    if (!rule && duration !== 'once') {
+      throw new ApiError('remember_failed', '本次决定已接受，程序路径不完整，未保存规则。');
+    }
     if (rule) this.applyRuleToPrompts(rule, info.prompt_id);
     return null;
   }

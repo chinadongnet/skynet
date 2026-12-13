@@ -260,22 +260,21 @@ function ModeSwitch() {
     );
   }
 
-  // 设置里选的是阻止，但实际没有生效（没有驱动时无法拦截）。
-  const ineffective = settings.mode === 'block' && status.mode !== 'block';
+  const ineffective = settings.mode !== status.mode;
 
   return (
     <div className="mode-switch">
       <span className="indicator-label">模式</span>
       <Segmented<Mode>
         options={[
-          { value: 'monitor', label: '监控', title: '只记录，不干预任何连接' },
+          { value: 'monitor', label: '监控', title: '不执行拦截规则，TLS 与 QUIC 设置独立生效' },
           { value: 'block', label: '阻止', title: '没有规则的连接先挂起，询问你之后再决定' },
         ]}
         value={status.mode}
         onChange={(mode) => setTarget(mode)}
       />
       {ineffective && (
-        <span className="mode-warning" title="设置里选的是阻止模式，但现在没有生效：没有驱动时无法拦截连接。">
+        <span className="mode-warning" title="设置与当前驱动确认的模式不一致，请检查驱动连接和配置提示。">
           <TriangleAlert size={15} />
         </span>
       )}
@@ -311,7 +310,7 @@ function ModeSwitch() {
             await saveSettings({ ...current, mode: 'monitor' });
           }}
         >
-          <p>监控模式只记录连接，<b>不再拦截任何连接</b>，规则也不会起作用。</p>
+          <p>监控模式不执行拦截规则。<b>TLS 解密和 QUIC 封锁仍由解密设置控制。</b></p>
           <p>正在等待决定的连接会被放行。</p>
         </ConfirmDialog>
       )}
@@ -352,7 +351,7 @@ function TopBar() {
       <Indicator
         tone={!connected || !status ? 'off' : status.tls.active ? 'ok' : 'off'}
         label="解密"
-        value={!connected || !status ? '未知' : status.tls.active ? '生效中' : '未生效'}
+        value={!connected || !status || status.tls.redirect_uncertain ? '未知' : status.tls.active ? '生效中' : '未生效'}
         title={!connected || !status ? undefined : status.tls.active ? 'TLS 解密正在生效' : (status.tls.inactive_reason ?? 'TLS 解密没有生效')}
       />
       <ModeSwitch />
@@ -413,6 +412,16 @@ function Banners() {
   return (
     <div className="banners">
       <PendingBanner />
+      {connection.connected && status?.apply_error && (
+        <Banner tone="danger" icon={<TriangleAlert size={18} />}>
+          <b>配置未完全生效。</b>{status.apply_error}。服务会自动重试，请检查设置。
+        </Banner>
+      )}
+      {connection.connected && status?.cache_pending && (
+        <Banner tone="warn" icon={<TriangleAlert size={18} />}>
+          规则版本 {status.rules_revision} 已更新，驱动缓存刷新待重试。上次确认版本为 {status.flushed_revision ?? '未知'}，旧的决定可能暂时有效。
+        </Banner>
+      )}
       {disconnected && (
         <Banner tone="danger" icon={<Unplug size={18} />}>
           <b>服务未连接。</b>
@@ -482,6 +491,12 @@ function Toasts() {
       {toasts.map((item) => (
         <div key={item.id} className={`toast toast-${item.tone}`}>
           <span>{item.text}</span>
+          {item.action && (
+            <button className="btn" onClick={() => {
+              dismissToast(item.id);
+              item.action?.run();
+            }}>{item.action.label}</button>
+          )}
           <button className="icon-btn" aria-label="关闭" onClick={() => dismissToast(item.id)}>
             <X size={14} />
           </button>

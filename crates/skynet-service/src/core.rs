@@ -59,9 +59,9 @@ pub trait Backend: Send + Sync + 'static {
     fn connected(&self) -> bool;
     fn driver_version(&self) -> Option<u32>;
     fn stats(&self) -> Option<proto::Stats>;
-    fn set_verdict(&self, verdict: proto::Verdict);
-    fn flush_cache(&self);
-    fn set_config(&self, config: proto::Config);
+    fn set_verdict(&self, verdict: proto::Verdict) -> Result<()>;
+    fn flush_cache(&self) -> Result<()>;
+    fn set_config(&self, config: proto::Config) -> Result<()>;
     fn set_redirect(&self, config: proto::RedirectConfig, app_hashes: &[u64]) -> Result<()>;
     /// 代理接到一条连接后问：它是不是被重定向来的，原本要去哪里。
     /// `family` 是代理接到连接的地址族，`local_port` 是连接在客户端一侧的端口。
@@ -86,9 +86,15 @@ impl Backend for NoBackend {
     fn stats(&self) -> Option<proto::Stats> {
         None
     }
-    fn set_verdict(&self, _verdict: proto::Verdict) {}
-    fn flush_cache(&self) {}
-    fn set_config(&self, _config: proto::Config) {}
+    fn set_verdict(&self, _verdict: proto::Verdict) -> Result<()> {
+        anyhow::bail!("驱动未连接")
+    }
+    fn flush_cache(&self) -> Result<()> {
+        Ok(())
+    }
+    fn set_config(&self, _config: proto::Config) -> Result<()> {
+        Ok(())
+    }
     fn set_redirect(&self, _config: proto::RedirectConfig, _app_hashes: &[u64]) -> Result<()> {
         Ok(())
     }
@@ -101,6 +107,8 @@ pub trait AppResolver: Send + Sync + 'static {
     fn app(&self, pid: u32, nt_path: &str, need_hash: bool) -> AppInfo;
     /// 父进程链，从直接父进程开始。
     fn parents(&self, pid: u32) -> Vec<ProcessRef>;
+    /// 重新下发解密范围时重查卷，避免沿用已经卸载或换盘的映射。
+    fn refresh_volumes(&self) {}
     /// 一个程序路径在驱动那边的哈希。
     fn app_hash(&self, dos_path: &str) -> Option<u64>;
 }
@@ -289,6 +297,15 @@ struct State {
     /// 已经结束、等待写入存储的流。
     closed: Vec<FlowInfo>,
     ticks: u64,
+    cache_pending: bool,
+    rules_revision: u64,
+    flushed_revision: Option<u64>,
+    redirect_receipt: Option<skynet_ipc::RedirectReceipt>,
+    applied_mode: Option<Mode>,
+    apply_error: Option<String>,
+    retry_config: bool,
+    tls_error: Option<String>,
+    redirect_uncertain: bool,
 }
 
 pub struct Core {
@@ -305,6 +322,8 @@ pub struct Core {
     store_status: Mutex<Option<(Instant, StoreStatus)>>,
     /// 改设置、装卸证书这类操作一次只做一个。
     admin_lock: Mutex<()>,
+    // 先取写入锁，再短暂取 state。文件落盘期间允许连接判定和命中计数继续。
+    rule_writer: Mutex<()>,
 }
 
 fn timestamp_ms(filetime: u64) -> i64 {
@@ -454,11 +473,21 @@ impl Core {
                 recent_blocked: HashMap::new(),
                 closed: Vec::new(),
                 ticks: 0,
+                cache_pending: false,
+                rules_revision: 0,
+                flushed_revision: None,
+                redirect_receipt: None,
+                applied_mode: None,
+                apply_error: None,
+                retry_config: false,
+                tls_error: None,
+                redirect_uncertain: false,
             }),
             needs_hash,
             started: Instant::now(),
             store_status: Mutex::new(None),
             admin_lock: Mutex::new(()),
+            rule_writer: Mutex::new(()),
         })
     }
 
@@ -500,8 +529,9 @@ impl Core {
 
     /// 换一个后端（启动时，或驱动连上之后）。
     pub fn set_backend(&self, backend: Arc<dyn Backend>) {
+        let _admin = self.admin_lock.lock();
         *self.backend.write() = backend;
-        self.backend_changed();
+        self.refresh_backend();
     }
 
     /// 补上一批"地址 → 域名"的对应关系（来自系统的 DNS 缓存）。已经认识的地址不动。
@@ -519,6 +549,16 @@ impl Core {
     /// 后端的连接状态变了：重新下发全部配置。
     pub fn backend_changed(&self) {
         let _admin = self.admin_lock.lock();
+        self.refresh_backend();
+    }
+
+    fn refresh_backend(&self) {
+        {
+            let mut state = self.state.lock();
+            state.applied_mode = None;
+            state.flushed_revision = None;
+            state.redirect_receipt = None;
+        }
         let backend = self.backend();
         if !backend.connected() {
             self.drop_prompts_on_disconnect();
@@ -543,75 +583,118 @@ impl Core {
         }
     }
 
-    /// 把当前设置下发给后端，并让解密代理的运行状态和设置一致。
-    ///
-    /// 顺序有讲究：开启时先起代理再让驱动重定向；关闭时先让驱动停止重定向再停代理。
-    /// 否则会有连接被转到一个没人监听的端口上。
+    fn scope_hashes(&self, settings: &Settings) -> Result<Vec<u64>> {
+        crate::settings::validate_scope(settings)?;
+        if !settings.tls.apps.is_empty() {
+            self.apps.refresh_volumes();
+        }
+        let mut hashes = Vec::new();
+        let mut missing = Vec::new();
+        for path in &settings.tls.apps {
+            let valid = crate::rules::reliable_identity(path) && !path.starts_with('\\');
+            match valid.then(|| self.apps.app_hash(path)).flatten() {
+                Some(hash) => hashes.push(hash),
+                None => missing.push(path.as_str()),
+            }
+        }
+        anyhow::ensure!(
+            missing.is_empty(),
+            "无法确认解密范围，检查路径或卷：{}",
+            missing.join("、")
+        );
+        Ok(hashes)
+    }
+
+    /// 在 admin_lock 下应用整份设置。排除项无法解析时不下发部分列表。
     fn apply_all(&self) {
         let backend = self.backend();
         let settings = self.state.lock().settings.clone();
         let ready = Self::driver_ready(backend.as_ref());
-
-        let disabled = proto::RedirectConfig::default();
-        let want_tls = settings.tls.enabled && ready;
-        // 关闭时先让驱动停止重定向，再停代理，避免连到没人听的端口。
-        if !want_tls {
-            if let Err(error) = backend.set_redirect(disabled, &[]) {
-                tracing::warn!(error = format!("{error:#}"), "关闭重定向失败");
-            }
-        }
-        let ports = self.tls.ensure(settings.tls.enabled, ready, &settings.tls);
-        let mut quic = false;
-        if let Some(ports) = ports {
-            let mut config = proto::RedirectConfig {
-                enabled: 1,
-                proxy_pid: std::process::id(),
-                proxy_port_v4: ports.v4,
-                proxy_port_v6: ports.v6,
-                scope: match settings.tls.scope {
-                    TlsScope::AllExcept => proto::REDIRECT_ALL_EXCEPT,
-                    TlsScope::Only => proto::REDIRECT_ONLY,
-                },
-                port_count: settings.tls.ports.len().min(proto::MAX_REDIRECT_PORTS) as u16,
-                ..proto::RedirectConfig::default()
-            };
-            for (slot, port) in config.ports.iter_mut().zip(&settings.tls.ports) {
-                *slot = *port;
-            }
-            let mut hashes = Vec::new();
-            for path in &settings.tls.apps {
-                match self.apps.app_hash(path) {
-                    Some(hash) => hashes.push(hash),
-                    None => tracing::warn!(path, "找不到这个程序所在的卷，解密范围里忽略它"),
-                }
-            }
-            match backend.set_redirect(config, &hashes) {
-                Ok(()) => quic = settings.tls.block_quic,
-                Err(error) => {
-                    tracing::error!(error = format!("{error:#}"), "下发重定向配置失败，停止解密");
-                    self.tls.ensure(false, ready, &settings.tls);
-                    if let Err(error) = backend.set_redirect(disabled, &[]) {
-                        tracing::warn!(error = format!("{error:#}"), "关闭重定向失败");
+        let mut error = None;
+        let mut redirected = false;
+        if settings.tls.enabled && ready {
+            match self.scope_hashes(&settings) {
+                Err(e) => error = Some(e.to_string()),
+                Ok(hashes) => {
+                    if let Some(ports) = self.tls.ensure(true, true, &settings.tls) {
+                        let mut config = proto::RedirectConfig {
+                            enabled: 1,
+                            proxy_pid: std::process::id(),
+                            proxy_port_v4: ports.v4,
+                            proxy_port_v6: ports.v6,
+                            scope: match settings.tls.scope {
+                                TlsScope::AllExcept => proto::REDIRECT_ALL_EXCEPT,
+                                TlsScope::Only => proto::REDIRECT_ONLY,
+                            },
+                            port_count: settings.tls.ports.len() as u16,
+                            ..proto::RedirectConfig::default()
+                        };
+                        config.ports[..settings.tls.ports.len()].copy_from_slice(&settings.tls.ports);
+                        match backend.set_redirect(config, &hashes) {
+                            Ok(()) => redirected = true,
+                            Err(e) => error = Some(format!("下发解密范围失败：{e:#}")),
+                        }
                     }
                 }
             }
-        } else if want_tls {
-            // 设置仍开着解密，但代理起不来（例如根证书被卸了）：必须关掉驱动侧重定向。
-            if let Err(error) = backend.set_redirect(disabled, &[]) {
-                tracing::warn!(error = format!("{error:#}"), "关闭重定向失败");
+        }
+        let mut stop_proxy = false;
+        if !redirected {
+            match backend.set_redirect(proto::RedirectConfig::default(), &[]) {
+                Ok(()) => stop_proxy = true,
+                Err(e) => {
+                    // 仍可能有连接被转过来，不能先关监听端口。
+                    error = Some(format!(
+                        "{}关闭重定向失败，原范围可能仍在生效：{e:#}",
+                        error.map(|s| format!("{s}。")).unwrap_or_default()
+                    ));
+                }
             }
         }
-        backend.set_config(driver_config(&settings, quic));
-        backend.flush_cache();
-        self.state.lock().cached_rules.clear();
+        let applied = backend.set_config(driver_config(&settings, redirected && settings.tls.block_quic));
+        if stop_proxy {
+            self.tls.ensure(false, ready, &settings.tls);
+        }
+        let mut state = self.state.lock();
+        if ready && (redirected || stop_proxy) {
+            state.redirect_receipt = Some(skynet_ipc::RedirectReceipt {
+                confirmed_at: now_ms(),
+                scope: redirected.then_some(settings.tls.scope),
+                app_count: if redirected { settings.tls.apps.len() as u32 } else { 0 },
+                port_count: if redirected { settings.tls.ports.len() as u16 } else { 0 },
+            });
+        }
+        state.redirect_uncertain = !redirected && !stop_proxy;
+        state.tls_error = error.clone();
+        if let Err(e) = applied {
+            error = Some(format!(
+                "{}驱动配置未确认：{e:#}",
+                error.map(|s| format!("{s}。")).unwrap_or_default()
+            ));
+        } else {
+            state.applied_mode = ready.then_some(settings.mode);
+        }
+        if error != state.apply_error {
+            if let Some(problem) = &error {
+                tracing::warn!(%problem, "配置未完全应用");
+            }
+        }
+        state.retry_config = ready && error.is_some();
+        state.apply_error = error;
+        self.refresh_cache(&mut state);
     }
 
-    fn effective_mode(&self, settings: &Settings, backend: &dyn Backend) -> Mode {
-        if Self::driver_ready(backend) {
-            settings.mode
-        } else {
-            Mode::Monitor
+    fn refresh_cache(&self, state: &mut State) {
+        let backend = self.backend();
+        let ready = Self::driver_ready(backend.as_ref());
+        state.cache_pending = ready && backend.flush_cache().is_err();
+        if ready && !state.cache_pending {
+            state.flushed_revision = Some(state.rules_revision);
         }
+        if state.cache_pending {
+            tracing::warn!("驱动缓存刷新失败，将自动重试");
+        }
+        state.cached_rules.clear();
     }
 
     // -----------------------------------------------------------------------
@@ -652,7 +735,12 @@ impl Core {
         let pid = event.process_id as u32;
         let pending = event.action == proto::ACTION_PENDING;
         let need_hash = pending && self.needs_hash.load(Ordering::Relaxed);
-        let app = self.apps.app(pid, &event.app_path, need_hash);
+        // PID 可能已复用，不能用另一个进程的路径、签名或哈希判定这次请求。
+        let app = if complete_path(&event.app_path, event.app_hash) {
+            self.apps.app(pid, &event.app_path, need_hash)
+        } else {
+            unknown_app(pid)
+        };
         let backend = self.backend();
 
         let remote = event.effective_remote();
@@ -707,7 +795,12 @@ impl Core {
                 match decision.verdict {
                     Verdict::Allow | Verdict::Block => {
                         let allow = decision.verdict == Verdict::Allow;
-                        self.send_rule_verdict(&mut state, backend.as_ref(), event.request_id, cache_key, decision);
+                        if let Err(error) =
+                            self.send_rule_verdict(&mut state, backend.as_ref(), event.request_id, cache_key, decision)
+                        {
+                            tracing::debug!(%error, "规则决定未送达");
+                            return;
+                        }
                         if allow {
                             state.memos.insert(key, memo(FlowAction::Allowed, decision.rule_id));
                         } else {
@@ -728,13 +821,16 @@ impl Core {
                     // 无所适从，而放行它们不会让任何数据离开这台机器。
                     // 不让驱动缓存，所以之后加的规则立刻生效。
                     Verdict::Ask if event.flags & proto::EVF_LOOPBACK != 0 => {
-                        backend.set_verdict(proto::Verdict {
+                        if let Err(error) = backend.set_verdict(proto::Verdict {
                             request_id: event.request_id,
                             verdict: proto::VERDICT_ALLOW,
                             cache_scope: proto::CACHE_NONE,
                             reserved: 0,
                             cache_ttl_ms: 0,
-                        });
+                        }) {
+                            tracing::debug!(%error, "回环决定未送达");
+                            return;
+                        }
                         state.memos.insert(key, memo(FlowAction::Allowed, None));
                     }
                     Verdict::Ask => {
@@ -746,11 +842,15 @@ impl Core {
                             port: remote.port(),
                         };
                         // 同一个程序到同一个目的地已经在问了：挂到那个询问上。
-                        let existing = state
-                            .prompts
-                            .iter()
-                            .find(|(_, prompt)| prompt.key == prompt_key)
-                            .map(|(id, _)| *id);
+                        let existing = if crate::rules::reliable_identity(&app.path) {
+                            state
+                                .prompts
+                                .iter()
+                                .find(|(_, prompt)| prompt.key == prompt_key)
+                                .map(|(id, _)| *id)
+                        } else {
+                            None
+                        };
                         if let Some(prompt_id) = existing {
                             state
                                 .prompts
@@ -823,7 +923,7 @@ impl Core {
         request_id: u64,
         cache_key: CacheKey,
         decision: Decision,
-    ) {
+    ) -> Result<()> {
         let cache_scope = if decision.host_sensitive || decision.identity_sensitive {
             proto::CACHE_NONE
         } else {
@@ -839,7 +939,7 @@ impl Core {
             cache_scope,
             reserved: 0,
             cache_ttl_ms: VERDICT_CACHE_MS,
-        });
+        })?;
         if cache_scope == proto::CACHE_EXACT {
             if let Some(rule_id) = decision.rule_id {
                 if state.cached_rules.len() > 50_000 {
@@ -848,6 +948,7 @@ impl Core {
                 state.cached_rules.insert(cache_key, rule_id);
             }
         }
+        Ok(())
     }
 
     /// 记一条"被拒绝的连接"。短时间内重复的只记一次。
@@ -897,8 +998,12 @@ impl Core {
 
     fn on_flow_established(&self, event: FlowEvent) {
         let pid = event.process_id as u32;
-        let app = self.apps.app(pid, &event.app_path, false);
         let backend = self.backend();
+        let app = if backend.kind() == "driver" && !complete_path(&event.app_path, event.app_hash) {
+            unknown_app(pid)
+        } else {
+            self.apps.app(pid, &event.app_path, false)
+        };
         let key = ConnKey::of(&event.endpoints);
         let started_at = timestamp_ms(event.timestamp);
 
@@ -912,7 +1017,7 @@ impl Core {
         let (remote, action, rule_id, host) = match memo {
             Some(memo) => (memo.remote, memo.action, memo.rule_id, memo.host),
             None => {
-                let action = match self.effective_mode(&state.settings, backend.as_ref()) {
+                let action = match state.applied_mode.unwrap_or(Mode::Monitor) {
                     Mode::Monitor => FlowAction::Observed,
                     Mode::Block => FlowAction::Allowed,
                 };
@@ -1121,10 +1226,14 @@ impl Core {
                 match decision.verdict {
                     Verdict::Ask => remaining.push(request),
                     Verdict::Allow | Verdict::Block => {
+                        let allow = decision.verdict == Verdict::Allow;
+                        if self.send_once(request.request_id, allow).is_err() {
+                            remaining.push(request);
+                            continue;
+                        }
                         if let Some(rule_id) = decision.rule_id {
                             state.rules.record_hit(rule_id, now);
                         }
-                        let allow = decision.verdict == Verdict::Allow;
                         if allow {
                             settled_allow += 1;
                         } else {
@@ -1137,7 +1246,7 @@ impl Core {
                             allow,
                             decision.rule_id,
                             now,
-                            true,
+                            false,
                         );
                     }
                 }
@@ -1160,6 +1269,19 @@ impl Core {
         }
     }
 
+    fn send_once(&self, request_id: u64, allow: bool) -> Result<()> {
+        self.backend().set_verdict(proto::Verdict {
+            request_id,
+            verdict: if allow {
+                proto::VERDICT_ALLOW
+            } else {
+                proto::VERDICT_BLOCK
+            },
+            cache_scope: proto::CACHE_NONE,
+            ..Default::default()
+        })
+    }
+
     /// 了结询问上的一条连接：记 memo 或拒绝记录，不推送询问结果。
     /// `send_verdict` 为 false 时表示驱动已经处理过，不再发决定。
     fn settle_request(
@@ -1174,17 +1296,10 @@ impl Core {
     ) {
         state.request_to_prompt.remove(&request.request_id);
         if send_verdict {
-            self.backend().set_verdict(proto::Verdict {
-                request_id: request.request_id,
-                verdict: if allow {
-                    proto::VERDICT_ALLOW
-                } else {
-                    proto::VERDICT_BLOCK
-                },
-                cache_scope: proto::CACHE_NONE,
-                reserved: 0,
-                cache_ttl_ms: 0,
-            });
+            if let Err(error) = self.send_once(request.request_id, allow) {
+                tracing::debug!(%error, "请求已结束或驱动未收到决定");
+                return;
+            }
         }
         if allow {
             state.memos.insert(
@@ -1229,12 +1344,49 @@ impl Core {
     /// 规则集有变化之后的统一处理。
     fn rules_changed(&self, state: &mut State, now: i64) {
         self.needs_hash.store(state.rules.needs_sha256(), Ordering::Relaxed);
-        self.backend().flush_cache();
-        state.cached_rules.clear();
+        state.rules_revision += 1;
+        self.refresh_cache(state);
         self.reevaluate_prompts(state, now);
-        if let Err(error) = state.rules.persist() {
-            tracing::error!(error = format!("{error:#}"), "保存规则失败");
+    }
+
+    /// 串行化规则版本；只在原子替换成功后发布，期间旧版本仍处理连接。
+    fn edit_rules<T>(&self, edit: impl FnOnce(&mut RuleEngine) -> Result<T, RuleError>) -> Result<T, ApiError> {
+        let writer = self.rule_writer.lock();
+        let previous = self.state.lock().rules.clone();
+        let mut next = previous.clone();
+        let result = edit(&mut next)?;
+        if next.durable_changed(&previous) {
+            next.persist().map_err(ApiError::internal)?;
+        } else {
+            next.restore_dirty(&previous);
         }
+        {
+            let mut state = self.state.lock();
+            next.merge_hits(&state.rules);
+            state.rules = next;
+            self.rules_changed(&mut state, now_ms());
+        }
+        drop(writer);
+        self.push_status();
+        Ok(result)
+    }
+
+    /// 持有 rule_writer。计数落盘失败时保留 dirty，下次定时处理再试。
+    fn persist_counts(&self) {
+        let mut next = {
+            let state = self.state.lock();
+            if !state.rules.dirty() {
+                return;
+            }
+            state.rules.clone()
+        };
+        if let Err(error) = next.persist() {
+            tracing::error!(%error, "保存规则计数失败");
+            return;
+        }
+        let mut state = self.state.lock();
+        next.merge_hits(&state.rules);
+        state.rules = next;
     }
 
     // -----------------------------------------------------------------------
@@ -1359,11 +1511,13 @@ impl Core {
 
     /// 每秒调用一次。
     pub fn tick(&self, now: i64) {
-        let (closed, persist_rules, commit_index) = {
+        let writer = self.rule_writer.lock();
+        let (closed, persist_rules, commit_index, mut notify, retry) = {
             let mut state = self.state.lock();
             state.ticks += 1;
 
-            if state.rules.expire(now) {
+            let expired = state.rules.expire(now);
+            if expired {
                 self.rules_changed(&mut state, now);
             }
             state.memos.retain(|_, memo| now - memo.at < MEMO_TTL_MS);
@@ -1383,20 +1537,34 @@ impl Core {
             }
             (
                 std::mem::take(&mut state.closed),
-                state.ticks % 30 == 0,
+                expired || state.ticks % 30 == 0,
                 state.ticks % INDEX_COMMIT_TICKS == 0,
+                expired,
+                state.ticks % 5 == 0 && (state.cache_pending || state.retry_config),
             )
         };
+        if persist_rules {
+            self.persist_counts();
+        }
+        drop(writer);
+        if retry {
+            let _admin = self.admin_lock.lock();
+            let mut state = self.state.lock();
+            if state.retry_config {
+                drop(state);
+                self.apply_all();
+            } else if state.cache_pending {
+                self.refresh_cache(&mut state);
+            }
+            notify = true;
+        }
+        if notify {
+            self.push_status();
+        }
 
         if !closed.is_empty() {
             if let Err(error) = self.store.insert_flows(&closed) {
                 tracing::error!(error = format!("{error:#}"), count = closed.len(), "保存连接记录失败");
-            }
-        }
-        if persist_rules {
-            // 命中计数的变化攒着一起写。
-            if let Err(error) = self.state.lock().rules.persist() {
-                tracing::error!(error = format!("{error:#}"), "保存规则失败");
             }
         }
         if commit_index {
@@ -1416,15 +1584,15 @@ impl Core {
         }
         self.tls.stop();
 
+        let writer = self.rule_writer.lock();
+        self.persist_counts();
+        drop(writer);
         let now = now_ms();
         let closed = {
             let mut state = self.state.lock();
             let flows: Vec<ActiveFlow> = state.flows.drain().map(|(_, flow)| flow).collect();
             for flow in flows {
                 self.finish_flow(&mut state, flow, now);
-            }
-            if let Err(error) = state.rules.persist() {
-                tracing::error!(error = format!("{error:#}"), "保存规则失败");
             }
             std::mem::take(&mut state.closed)
         };
@@ -1451,9 +1619,27 @@ impl Core {
 
     pub fn status(&self) -> Status {
         let backend = self.backend();
-        let (settings, active_flows, pending_prompts) = {
+        let (
+            active_flows,
+            pending_prompts,
+            mode,
+            apply_error,
+            cache_pending,
+            rules_revision,
+            flushed_revision,
+            redirect_receipt,
+        ) = {
             let state = self.state.lock();
-            (state.settings.clone(), state.flows.len() as u64, state.prompts.len() as u64)
+            (
+                state.flows.len() as u64,
+                state.prompts.len() as u64,
+                state.applied_mode.unwrap_or(Mode::Monitor),
+                state.apply_error.clone(),
+                state.cache_pending,
+                state.rules_revision,
+                state.flushed_revision,
+                state.redirect_receipt,
+            )
         };
         let store = {
             let mut cached = self.store_status.lock();
@@ -1486,10 +1672,17 @@ impl Core {
                 redirects: stats.redirects,
                 pending_now: stats.pending_now,
             }),
-            mode: self.effective_mode(&settings, backend.as_ref()),
-            tls: self
-                .tls
-                .status(settings.tls.enabled, Self::driver_ready(backend.as_ref())),
+            mode: if Self::driver_ready(backend.as_ref()) {
+                mode
+            } else {
+                Mode::Monitor
+            },
+            apply_error,
+            cache_pending,
+            rules_revision,
+            flushed_revision,
+            redirect_receipt,
+            tls: self.tls_status(),
             active_flows,
             pending_prompts,
             uptime_secs: self.started.elapsed().as_secs(),
@@ -1510,6 +1703,11 @@ impl Core {
     pub fn set_settings(&self, settings: Settings) -> Result<Settings, ApiError> {
         let _admin = self.admin_lock.lock();
         let settings = crate::settings::normalize(settings);
+        crate::settings::validate_scope(&settings).map_err(|e| ApiError::bad_request(e.to_string()))?;
+        if settings.tls.enabled && settings.tls.scope == TlsScope::Only {
+            self.scope_hashes(&settings)
+                .map_err(|e| ApiError::bad_request(e.to_string()))?;
+        }
         crate::settings::save(&self.paths.settings, &settings).map_err(ApiError::internal)?;
         self.state.lock().settings = settings.clone();
         self.apply_all();
@@ -1547,18 +1745,34 @@ impl Core {
             .remove(&answer.prompt_id)
             .ok_or_else(|| ApiError::not_found("这个询问已经结束了（可能已超时）"))?;
 
-        let mut rule_id = None;
-        if answer.duration != RememberDuration::Once {
-            let rule = rule_from_answer(&prompt.info, &answer, now);
-            match state.rules.save_rule(rule, now) {
-                Ok(saved) => rule_id = Some(saved.id),
-                // 规则建不出来不应该让这次回答落空。
-                Err(error) => tracing::error!(%error, "根据回答生成规则失败"),
+        // 先下发本次决定，不能让文件系统延迟消耗挂起期限。未确认的请求留给驱动事件。
+        let mut prompt = prompt;
+        let mut pending = Vec::new();
+        for request in prompt.requests {
+            if self.send_once(request.request_id, answer.allow).is_err() {
+                pending.push(request);
+            } else {
+                self.settle_request(&mut state, &prompt.info, request, answer.allow, None, now, false);
             }
         }
-        self.finish_prompt(&mut state, prompt, answer.allow, rule_id, PromptOutcome::Answered, now);
-        if rule_id.is_some() {
-            self.rules_changed(&mut state, now);
+        if !pending.is_empty() {
+            prompt.requests = pending;
+            state.prompts.insert(answer.prompt_id, prompt);
+            return Err(ApiError::unavailable("部分或全部请求未得到驱动确认，未生成规则"));
+        }
+        self.push(Push::PromptResolved(PromptResolved {
+            prompt_id: answer.prompt_id,
+            allowed: answer.allow,
+            reason: PromptOutcome::Answered,
+        }));
+        drop(state);
+
+        if answer.duration != RememberDuration::Once {
+            let rule = rule_from_answer(&prompt.info, &answer, now);
+            self.save_rule(rule).map_err(|e| ApiError {
+                code: "remember_failed",
+                message: format!("驱动已接受本次决定，规则未保存：{}", e.message),
+            })?;
         }
         Ok(())
     }
@@ -1568,25 +1782,30 @@ impl Core {
     }
 
     pub fn save_rule(&self, rule: Rule) -> Result<Rule, ApiError> {
-        let now = now_ms();
-        let mut state = self.state.lock();
-        let saved = state.rules.save_rule(rule, now)?;
-        self.rules_changed(&mut state, now);
-        Ok(saved)
+        self.edit_rules(|rules| rules.save_rule(rule, now_ms()))
     }
 
     pub fn delete_rule(&self, id: u64) -> Result<(), ApiError> {
-        let now = now_ms();
-        let mut state = self.state.lock();
-        state.rules.delete(id)?;
-        self.rules_changed(&mut state, now);
-        Ok(())
+        self.edit_rules(|rules| rules.delete(id))
     }
 
     pub fn tls_status(&self) -> TlsStatus {
         let backend = self.backend();
-        let enabled = self.state.lock().settings.tls.enabled;
-        self.tls.status(enabled, Self::driver_ready(backend.as_ref()))
+        let (enabled, problem, uncertain) = {
+            let state = self.state.lock();
+            (
+                state.settings.tls.enabled,
+                state.tls_error.clone(),
+                state.redirect_uncertain,
+            )
+        };
+        let mut status = self.tls.status(enabled, Self::driver_ready(backend.as_ref()));
+        status.redirect_uncertain = uncertain;
+        if problem.is_some() {
+            status.active = false;
+            status.inactive_reason = problem;
+        }
+        status
     }
 
     pub fn install_ca(&self) -> Result<TlsStatus, ApiError> {
@@ -1600,14 +1819,17 @@ impl Core {
     /// 关闭解密、把根证书从系统信任库移除并删除它。
     pub fn uninstall_ca(&self) -> Result<TlsStatus, ApiError> {
         let _admin = self.admin_lock.lock();
-        let settings = {
-            let mut state = self.state.lock();
-            state.settings.tls.enabled = false;
-            state.settings.clone()
-        };
+        let mut settings = self.settings();
+        settings.tls.enabled = false;
         crate::settings::save(&self.paths.settings, &settings).map_err(ApiError::internal)?;
+        self.state.lock().settings = settings;
         // 先让驱动停止重定向、停掉代理，再动证书。
         self.apply_all();
+        let problem = self.state.lock().tls_error.clone();
+        if let Some(problem) = problem {
+            self.push_status();
+            return Err(ApiError::unavailable(problem));
+        }
         let result = self.tls.uninstall_ca().map_err(ApiError::internal);
         self.push_status();
         result.map(|()| self.tls_status())
@@ -1622,6 +1844,21 @@ impl Core {
         self.push_status();
         self.tls_status()
     }
+}
+
+fn unknown_app(pid: u32) -> AppInfo {
+    AppInfo {
+        name: format!("进程 {pid}"),
+        ..AppInfo::default()
+    }
+}
+
+fn complete_path(path: &str, hash: u64) -> bool {
+    !path.is_empty()
+        && !path.contains('\u{fffd}')
+        && (path.len() < proto::MAX_APP_PATH_BYTES / 2
+            || path.encode_utf16().count() * 2 < proto::MAX_APP_PATH_BYTES
+            || hash == proto::hash_app_id(path))
 }
 
 /// 把用户对一次询问的回答变成一条规则。
@@ -1640,6 +1877,7 @@ fn rule_from_answer(info: &PromptInfo, answer: &PromptAnswer, now: i64) -> Rule 
             RuleAction::Block
         },
         app_path: Some(info.app.path.clone()),
+        from_prompt: true,
         direction: Some(info.direction),
         ..Rule::default()
     };

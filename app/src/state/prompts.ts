@@ -10,6 +10,8 @@ import type {
 } from '../api/types';
 import { errorMessage } from '../lib/format';
 import { createStore } from '../lib/store';
+import { toast } from './notices';
+import { rememberedRule } from '../lib/remember';
 
 type PromptPush = Extract<Push, { event: 'prompt' | 'prompt_resolved' }>;
 
@@ -162,6 +164,7 @@ export async function answerPrompt(
   scope: RememberScope,
 ): Promise<void> {
   const id = info.prompt_id;
+  const answeredAt = Date.now();
   promptStore.set((state) => ({
     ...state,
     answering: new Set(state.answering).add(id),
@@ -172,6 +175,32 @@ export async function answerPrompt(
     // 正常情况下 prompt_resolved 推送会把它移走；这里兜底，免得推送丢了之后它一直挂着。
     promptStore.set((state) => remove(state, id, { allowed: allow, reason: 'answered' }));
   } catch (error) {
+    if (error instanceof ApiError && error.code === 'remember_failed') {
+      // 本次裁决已被接受，保存失败不能重发裁决。推送可能先于应答移除了弹窗。
+      promptStore.set((state) => remove(state, id, { allowed: allow, reason: 'answered' }));
+      const rule = rememberedRule(info, allow, duration, scope, answeredAt);
+      if (!rule) {
+        toast('error', error.message);
+        return;
+      }
+      let sent = false;
+      toast('error', error.message, 30_000, {
+        label: '仅重试保存规则',
+        run: () => {
+          if (sent) return;
+          sent = true;
+          if (rule.expires_at !== null && rule.expires_at <= Date.now()) {
+            toast('warn', '规则已过期，未保存。');
+            return;
+          }
+          void api.saveRule(rule).then(
+            (saved) => toast('success', '已保存规则 #' + saved.id),
+            (cause) => toast('error', '请在规则页核对保存结果。' + errorMessage(cause)),
+          );
+        },
+      });
+      return;
+    }
     if (error instanceof ApiError && error.code === 'not_found') {
       // 回答之前它已经有了结果（多半是超时）。
       promptStore.set((state) => remove(state, id, { allowed: false, reason: 'unknown' }));

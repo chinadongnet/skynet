@@ -55,6 +55,8 @@ function NumberInput({
 function validateSettings(settings: Settings): string | null {
   const whole = (value: number, min: number, max: number) => Number.isInteger(value) && value >= min && value <= max;
   if (!whole(settings.pend_timeout_secs, 1, 300)) return '询问的等待时间应当是 1 到 300 秒之间的整数';
+  if (new Set(settings.tls.ports).size > 16) return '解密端口最多 16 个';
+  if (new Set(settings.tls.apps.map((app) => app.trim().toLowerCase()).filter(Boolean)).size > 1024) return '解密程序列表最多 1024 项';
   if (settings.tls.ports.length === 0 && settings.tls.enabled) return '开启解密时至少要有一个要解密的端口';
   if (!whole(settings.tls.body_limit_bytes, 1024, 0xffffffff)) return '每个正文最多保存的大小至少是 1 KB';
   if (!whole(settings.retention.flow_hot_days, 1, 36500)) return '连接记录在库内保留的天数至少是 1';
@@ -135,8 +137,8 @@ function StatusTab({ status, stale }: { status: Status; stale: boolean }) {
             sub={status.driver_version ? `版本 ${status.driver_version}` : undefined}
             tone={status.driver_connected ? 'ok' : driverBackend ? 'danger' : undefined}
           />
-          <Tile label="生效的模式" value={status.mode === 'block' ? '阻止' : '监控'} sub={status.mode === 'block' ? '没有规则的连接会询问' : '只记录，不干预'} />
-          <Tile label="TLS 解密" value={status.tls.active ? '生效中' : '未生效'} sub={status.tls.active ? `代理端口 ${status.tls.proxy_port ?? '—'}` : (status.tls.inactive_reason ?? undefined)} tone={status.tls.active ? 'ok' : undefined} />
+          <Tile label="生效的模式" value={status.mode === 'block' ? '阻止' : '监控'} sub={status.mode === 'block' ? '没有规则的连接会询问' : '不执行拦截规则，TLS 设置独立生效'} />
+          <Tile label="TLS 解密" value={status.tls.redirect_uncertain ? '未知' : status.tls.active ? '生效中' : '未生效'} sub={status.tls.active ? `代理端口 ${status.tls.proxy_port ?? '—'}` : (status.tls.inactive_reason ?? undefined)} tone={status.tls.active ? 'ok' : undefined} />
           <Tile label="活动连接" value={formatCount(status.active_flows)} />
           <Tile label="等待决定" value={formatCount(status.pending_prompts)} tone={status.pending_prompts > 0 ? 'warn' : undefined} />
         </div>
@@ -218,7 +220,7 @@ function CertificateCard({ tls, onChange, disabled }: { tls: TlsStatus; onChange
               <span className="text-ok">正在生效</span>
             ) : (
               <span>
-                没有生效
+                {tls.redirect_uncertain ? '状态未知' : '没有生效'}
                 {tls.inactive_reason && <span className="muted">：{tls.inactive_reason}</span>}
               </span>
             )}
@@ -411,7 +413,9 @@ export function SettingsPage() {
       const saved = await saveSettings(draft);
       setDraft(saved);
       setBase(saved);
-      toast('success', same(saved, draft) ? '设置已保存' : '设置已保存，服务对部分内容做了调整');
+      const issue = statusStore.get()?.apply_error;
+      if (issue) toast('warn', '设置已保存，但尚未完全生效。请查看上方提示。');
+      else toast('success', same(saved, draft) ? '设置已保存' : '设置已保存，服务对部分内容做了调整');
     } catch (error) {
       toast('error', `保存设置失败：${errorMessage(error)}`);
     } finally {
@@ -492,7 +496,7 @@ export function SettingsPage() {
             <div className="mode-cards" role="radiogroup" aria-label="模式">
               <button role="radio" aria-checked={draft.mode === 'monitor'} disabled={disabled} className={cx('mode-card', draft.mode === 'monitor' && 'mode-card-on')} onClick={() => patch({ mode: 'monitor' })}>
                 <span className="mode-card-title">监控</span>
-                <span className="mode-card-text">只记录每一条连接，不干预。规则不起作用，也不会有询问。</span>
+                <span className="mode-card-text">不执行拦截规则，也不会有询问。TLS 解密与 QUIC 封锁仍由解密设置控制。</span>
               </button>
               <button role="radio" aria-checked={draft.mode === 'block'} disabled={disabled} className={cx('mode-card', draft.mode === 'block' && 'mode-card-on')} onClick={() => patch({ mode: 'block' })}>
                 <span className="mode-card-title">阻止</span>
@@ -559,6 +563,16 @@ export function SettingsPage() {
               >
                 <Switch checked={draft.tls.enabled} disabled={disabled} onChange={(enabled) => patchTls({ enabled })} label="开启 TLS 解密" />
               </Field>
+              {status?.redirect_receipt && (
+                <Field label="驱动上次确认" hint="这里显示最近一次成功下发的范围。关闭失败时，原范围可能仍在生效。">
+                  <span>
+                    {status.redirect_receipt.scope === null ? '重定向已关闭' :
+                      (status.redirect_receipt.scope === 'only' ? '仅包含' : '排除') +
+                      ' ' + status.redirect_receipt.app_count + ' 个程序，' + status.redirect_receipt.port_count + ' 个端口'}
+                    {' · '}{new Date(status.redirect_receipt.confirmed_at).toLocaleString()}
+                  </span>
+                </Field>
+              )}
               <Field label="要解密的端口" hint="只解密发往这些远端端口的连接。一般只需要 443。">
                 <ListEditor
                   disabled={disabled}
@@ -583,7 +597,7 @@ export function SettingsPage() {
                   onChange={(scope) => patchTls({ scope })}
                 />
               </Field>
-              <Field label={draft.tls.scope === 'all_except' ? '不解密的程序' : '要解密的程序'} wide hint="程序的完整路径，一行一个。">
+              <Field label={draft.tls.scope === 'all_except' ? '不解密的程序' : '要解密的程序'} wide hint="填写完整的本地程序路径。排除项无法解析时会暂停新重定向，已建立的会话可能继续。">
                 <ListEditor
                   disabled={disabled}
                   items={draft.tls.apps}
@@ -606,7 +620,7 @@ export function SettingsPage() {
               <Field label="封锁 QUIC" hint="封锁解密范围内程序的 UDP 443，迫使 QUIC / HTTP3 回退到 TCP，这样才能解密。关闭后，走 QUIC 的流量不会被解密。">
                 <Switch checked={draft.tls.block_quic} disabled={disabled} onChange={(block_quic) => patchTls({ block_quic })} label="封锁 QUIC" />
               </Field>
-              <Field label="隐去敏感的头" hint="保存之前把 Authorization、Cookie 等头的值替换掉，明文记录里不留登录凭据。">
+              <Field label="隐去敏感的头" hint="保存之前把 Authorization、Cookie 等头的值替换掉，网址参数与正文仍可能包含登录凭据。">
                 <Switch checked={draft.tls.redact_headers} disabled={disabled} onChange={(redact_headers) => patchTls({ redact_headers })} label="隐去敏感的头" />
               </Field>
               <Field label="每个正文最多保存" hint="每个请求体或响应体最多保存这么多，超出的部分丢弃，记录上会标明“已截断”。">
@@ -737,6 +751,15 @@ export function SettingsPage() {
       <div className="page-scroll settings-scroll">
         <div className="page-narrow">{content}</div>
       </div>
+      {!dirty && status?.apply_error && connected && (
+        <div className="save-bar" role="region" aria-label="重试配置">
+          <span>已保存的配置尚未完全生效，服务会自动重试。</span>
+          <div className="toolbar-spacer" />
+          <button className="btn" disabled={disabled || problem !== null} onClick={() => void save()}>
+            重新应用设置
+          </button>
+        </div>
+      )}
       {dirty && (
         <div className="save-bar" role="region" aria-label="未保存的修改">
           <span className={problem ? 'text-danger' : undefined}>{problem ?? '有未保存的修改。设置保存到服务之后才会生效。'}</span>

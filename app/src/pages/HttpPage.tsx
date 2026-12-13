@@ -629,9 +629,9 @@ export function HttpPage() {
 
         {connected && tls && !tls.active && (
           <div className="strip strip-warn">
-            <b>TLS 解密现在没有生效</b>
+            <b>{tls.redirect_uncertain ? 'TLS 重定向状态未知' : 'TLS 解密当前未启用新重定向'}</b>
             {backend !== null && backend !== 'driver' ? '（服务没有使用内核驱动，这个模式下无法解密）' : tls.inactive_reason ? `（${tls.inactive_reason}）` : ''}
-            ，不会有新的明文记录。下面是以前抓到的。
+            。已有会话可能继续产生记录。
           </div>
         )}
         {waiting > 0 && (
