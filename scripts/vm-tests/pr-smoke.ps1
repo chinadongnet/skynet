@@ -184,7 +184,7 @@ try {
         $p = Start-Process -FilePath $exe -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $PSScriptRoot 'ui.err')
         Set-Content -LiteralPath (Join-Path $PSScriptRoot 'ui.pid') -Value $p.Id
         Add-Type -AssemblyName UIAutomationClient
-        $until = (Get-Date).AddSeconds(35)
+        $until = (Get-Date).AddSeconds(90)
         $observed = $false
         while (!$p.HasExited -and (Get-Date) -lt $until) {
             Start-Sleep -Milliseconds 600
@@ -196,6 +196,9 @@ try {
             $hasIssue = $false
             $hasVersion = $false
             foreach ($item in $items) {
+                if ($item.Current.Name -match '本次决定涉及\s*2\s*条连接') {
+                    Set-Content -LiteralPath (Join-Path $PSScriptRoot 'ui.group') -Value 'visible'
+                }
                 if ($item.Current.Name -like '*absent\example.exe*') { $hasIssue = $true }
                 if ($item.Current.Name -match 'v[0-9]+\.[0-9]+') {
                     $hasVersion = $true
@@ -232,6 +235,92 @@ try {
     Assert-Result ($ui.SessionId -gt 0 -and [bool]$webview) 'candidate desktop process and WebView2 startup'
     Assert-Result ((Test-Path -LiteralPath $versions) -and
         @(Get-Content -LiteralPath $versions) -contains "v$($status.driver_version)") 'desktop reports connected driver version'
+    function Wait-TestPrompt([int]$Port, [int]$Count) {
+        $until = (Get-Date).AddSeconds(4)
+        do {
+            $pending = @(Invoke-Candidate list_prompts | Where-Object { $_.remote_port -eq $Port -and $_.pid -eq $PID })
+            if ($pending.Count -eq 1 -and $pending[0].request_count -eq $Count) { return $pending[0] }
+            Start-Sleep -Milliseconds 100
+        } while ((Get-Date) -lt $until)
+        throw "Expected a prompt for $Count request(s) on TCP $Port, found $($pending.Count) prompt(s)"
+    }
+
+    # Keep other guest traffic allowed. Ask only about this loopback listener.
+    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
+    $clients = @()
+    $fallback = $ask = $null
+    try {
+        $listener.Start()
+        $port = $listener.LocalEndpoint.Port
+        $fallback = Invoke-Candidate save_rule @{name='pr-other';enabled=$true;action='allow';priority=-101;session_only=$true}
+        $ask = Invoke-Candidate save_rule @{name='pr-ask';enabled=$true;action='ask';priority=100;session_only=$true
+            direction='outbound';protocol='tcp';remote_ip='127.0.0.1';remote_ports=[string]$port}
+        $block = Invoke-Candidate get_settings
+        $block.mode = 'block'
+        $block.pend_timeout_secs = 15
+        $null = Invoke-Candidate set_settings $block
+        $clients += [Net.Sockets.TcpClient]::new()
+        $first = $clients[0].ConnectAsync('127.0.0.1',$port)
+        $one = Wait-TestPrompt $port 1
+        Assert-Result (!$first.IsCompleted -and $one.revision -eq 0) 'P05 loopback Ask holds the first connection'
+        $clients += [Net.Sockets.TcpClient]::new()
+        $second = $clients[1].ConnectAsync('127.0.0.1',$port)
+        $two = Wait-TestPrompt $port 2
+        Assert-Result ($two.prompt_id -eq $one.prompt_id -and $two.revision -gt $one.revision -and
+            $two.members.Count -eq 2) 'P06 same prompt updated for two requests'
+        $answer = @{prompt_id=$one.prompt_id;revision=$one.revision;allow=$true;duration='once';scope='app'}
+        Assert-Rejected resolve_prompt $answer 'stale_prompt' 'P06 stale answer'
+        $flag = Join-Path $data 'ui.group'
+        $deadline = (Get-Date).AddSeconds(7)
+        while (!(Test-Path -LiteralPath $flag) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 150 }
+        Assert-Result (Test-Path -LiteralPath $flag) 'P06 desktop displays two grouped connections'
+        $answer.revision = $two.revision
+        $null = Invoke-Candidate resolve_prompt $answer
+        Assert-Result ($first.Wait(3000) -and $second.Wait(3000) -and $clients[0].Connected -and
+            $clients[1].Connected) 'P04 driver accepted both answers'
+        for ($i=0; $i -lt 20; $i++) {
+            $ids = @(Invoke-Candidate list_active_flows | Where-Object { $_.remote_port -eq $port -and $_.pid -eq $PID } | ForEach-Object { $_.id })
+            if ($ids.Count -eq 2) { break }
+            Start-Sleep -Milliseconds 150
+        }
+        $again = @(Invoke-Candidate list_active_flows | Where-Object { $_.remote_port -eq $port -and $_.pid -eq $PID } | ForEach-Object { $_.id })
+        Assert-Result ($ids.Count -eq 2 -and $ids[0] -and $again.Count -eq 2 -and
+            !(Compare-Object $ids $again)) 'P07 IPC reconnect preserves live WFP flows'
+
+        $block.pend_timeout_secs = 3
+        $null = Invoke-Candidate set_settings $block
+        $timeouts = (Invoke-Candidate get_status).driver_stats.pends_timed_out
+        $clients += [Net.Sockets.TcpClient]::new()
+        $third = $clients[2].ConnectAsync('127.0.0.1',$port)
+        $late = Wait-TestPrompt $port 1
+        $answer.prompt_id = $late.prompt_id
+        $answer.revision = $late.revision
+        $deadline = (Get-Date).AddSeconds(10)
+        do {
+            Start-Sleep -Milliseconds 200
+            $pending = @(Invoke-Candidate list_prompts | Where-Object { $_.prompt_id -eq $late.prompt_id })
+            $current = (Invoke-Candidate get_status).driver_stats.pends_timed_out
+        } while (($pending.Count -or $current -le $timeouts) -and (Get-Date) -lt $deadline)
+        Assert-Result (!$pending.Count -and $current -gt $timeouts) 'P04 real driver timeout reconciled'
+        Assert-Rejected resolve_prompt $answer 'not_found' 'P04 late answer'
+    } finally {
+        foreach ($socket in $clients) { $socket.Dispose() }
+        $listener.Stop()
+        $null = Invoke-Candidate set_settings $settings
+        foreach ($r in $ask,$fallback) { if ($r) { $null = Invoke-Candidate delete_rule @{id=$r.id} } }
+    }
+    $deadline = (Get-Date).AddSeconds(12)
+    do {
+        Start-Sleep -Milliseconds 400
+        $stat = Invoke-Candidate query_stats @{group_by='remote_port';limit=1000} | Where-Object { $_.key -eq "tcp/$port" }
+    } while ($stat.flows -lt 2 -and (Get-Date) -lt $deadline)
+    Assert-Result ($stat.flows -ge 2) 'P08 WFP connections persisted'
+    $page = Invoke-Candidate query_flows @{group=@{group_by='remote_port';key=$stat.key};limit=100}
+    Assert-Result ($page.total -eq $stat.flows -and $page.rows.Count -eq $stat.flows -and
+        @($page.rows | Where-Object { $_.remote_port -ne $port -or $_.protocol -ne 'tcp' }).Count -eq 0) 'P08 exact statistics drill-down'
+
+    $empty = Invoke-Candidate query_http @{text='prsmoke';from=1;limit=2}
+    Assert-Result ($empty.total -eq 0 -and $empty.rows.Count -eq 0) 'P09 release text query on fresh store'
     foreach ($phase in 'issue','recovered') {
         $config = if ($phase -eq 'issue') { $bad } else { $settings }
         $null = Invoke-Candidate set_settings $config
