@@ -89,6 +89,12 @@ if (-not $NoDriver) {
     }
 }
 
+# A stopped service still owns its files. Reject before trusting a certificate
+# or copying either binary, even for a service-only installation.
+if (Get-Service -Name SkynetService -ErrorAction SilentlyContinue) {
+    throw 'SkynetService already exists. Run uninstall.ps1 before reinstalling.'
+}
+
 if ($TrustCert) {
     if (-not (Test-Path -LiteralPath $cer)) {
         throw "missing $cer"

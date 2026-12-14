@@ -5,7 +5,7 @@
  * IOCTL_SKYNET_GET_EVENTS 请求，它们停在 g.EventQueue（手动队列）里；
  * 有事件时取出一个请求，把尽可能多的事件拷进它的输出缓冲然后完成。
  *
- * 队列满时新事件被丢弃并计数，下一次投递时先写一个 LOST 事件告诉服务丢了多少。
+ * 队列满或分配失败时新事件被丢弃并计数，下一次投递时先写一个 LOST 事件告诉服务丢了多少。
  */
 #include "skynet.h"
 
@@ -31,6 +31,16 @@ VOID SkEventInit(VOID)
     SkEventsLost = 0;
 }
 
+/* 丢事件时不能再依赖一次分配。把数量留给下一次投递的 LOST 头。 */
+static VOID SkRecordEventLoss(VOID)
+{
+    KLOCK_QUEUE_HANDLE lock;
+    KeAcquireInStackQueuedSpinLock(&SkEventLock, &lock);
+    SkEventsLost++;
+    KeReleaseInStackQueuedSpinLock(&lock);
+    SK_STAT_INC(events_dropped);
+}
+
 PVOID SkEventAlloc(_In_ UINT16 Type, _In_ UINT16 Flags, _In_ UINT32 Size)
 {
     SK_EVENT_ENTRY* entry;
@@ -49,18 +59,14 @@ PVOID SkEventAlloc(_In_ UINT16 Type, _In_ UINT16 Flags, _In_ UINT32 Size)
 
     /* 这里不加锁读 SkEventBytes：上限只是个软限制，偶尔多放一个事件没有影响。 */
     if (SkEventBytes + aligned > SK_EVENT_QUEUE_MAX_BYTES) {
-        KLOCK_QUEUE_HANDLE lock;
-        KeAcquireInStackQueuedSpinLock(&SkEventLock, &lock);
-        SkEventsLost++;
-        KeReleaseInStackQueuedSpinLock(&lock);
-        SK_STAT_INC(events_dropped);
+        SkRecordEventLoss();
         return NULL;
     }
 
     entry = (SK_EVENT_ENTRY*)ExAllocatePool2(
         POOL_FLAG_NON_PAGED, sizeof(SK_EVENT_ENTRY) + aligned, SK_TAG_EVENT);
     if (entry == NULL) {
-        SK_STAT_INC(events_dropped);
+        SkRecordEventLoss();
         return NULL;
     }
 

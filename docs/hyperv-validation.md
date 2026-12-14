@@ -2,7 +2,7 @@
 
 配套 [开发方案](development-plan.md) · [复现用例](regression-cases.md) · 基线 `23c5e8f`
 
-本手册保留最初的只读检查基线。每个 PR 都需在 Hyper-V 运行对应版本并复查 GitHub 反馈，具体要求见 [项目工作流程](../AGENTS.md)。[PR #2 验证记录](phase-ab-results.md) 单独列出已测项目和未覆盖项。
+本手册保留最初的只读检查基线。每个 PR 都需在 Hyper-V 运行对应版本并复查 GitHub 反馈，具体要求见 [项目工作流程](../AGENTS.md)。分阶段结果见 [A、B](phase-ab-results.md)、[C、D](phase-cd-results.md) 和 [E 阶段私网双机、低资源与回滚验收](phase-e-results.md)。
 
 ## 1. 选择调试环境
 

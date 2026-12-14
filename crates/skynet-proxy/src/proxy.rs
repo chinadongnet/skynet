@@ -721,6 +721,12 @@ async fn tunnel(
     relay(inner, conn, client, upstream, head, None).await
 }
 
+// TLS 写入可以只进入缓冲区。继续等下一次读取前，必须把本批交给传输层。
+async fn relay_write<W: AsyncWrite + Unpin>(out: &mut W, data: &[u8]) -> std::io::Result<()> {
+    out.write_all(data).await?;
+    out.flush().await
+}
+
 /// 在客户端和服务器之间双向转发，直到两边都结束。
 ///
 /// `head` 是已经从客户端读出来、还没转发的数据。有 `inspector` 时，转发的同时把数据抄给它。
@@ -785,7 +791,7 @@ where
     let to_upstream = async {
         if !head.is_empty() {
             observe(true, &head);
-            upstream_write.write_all(&head).await?;
+            relay_write(&mut upstream_write, &head).await?;
         }
         let mut buffer = vec![0u8; RELAY_BUFFER];
         loop {
@@ -794,7 +800,7 @@ where
                 break;
             }
             observe(true, &buffer[..count]);
-            upstream_write.write_all(&buffer[..count]).await?;
+            relay_write(&mut upstream_write, &buffer[..count]).await?;
         }
         // 客户端不再发送：把"发送结束"传给服务器，另一个方向继续。
         upstream_write.shutdown().await
@@ -808,7 +814,7 @@ where
                 break;
             }
             observe(false, &buffer[..count]);
-            client_write.write_all(&buffer[..count]).await?;
+            relay_write(&mut client_write, &buffer[..count]).await?;
         }
         client_write.shutdown().await
     };
@@ -885,6 +891,13 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Prefixed<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn relay_flushes_the_tail_without_waiting_for_eof() {
+        let mut out = tokio::io::BufWriter::new(Vec::<u8>::new());
+        relay_write(&mut out, &[1; 205]).await.unwrap();
+        assert_eq!(out.get_ref().len(), 205);
+    }
 
     #[test]
     fn host_patterns() {

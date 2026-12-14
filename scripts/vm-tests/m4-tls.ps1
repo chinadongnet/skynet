@@ -14,6 +14,10 @@ param(
     [string]$HostB = 'www.bing.com',
     [string]$HostPinned = 'www.qq.com',
     [string]$ScriptUrl = 'https://code.jquery.com/jquery-3.7.1.js',
+    [string]$PageWord = 'baidu',
+    [string]$ScriptWord = 'jQuery',
+    [string]$QuicAddress = '1.1.1.1',
+    [string[]]$InvalidHosts = @('expired.badssl.com', 'self-signed.badssl.com', 'wrong.host.badssl.com', 'untrusted-root.badssl.com'),
     # Keep the CA installed and decryption on at the end (for further manual testing).
     [switch]$KeepEnabled
 )
@@ -138,7 +142,7 @@ try {
     if ($row) {
         $detail = Sk get_http @{ id = $row.id }
         $body = "$($detail.response_body.text)"
-        Check 'plaintext record: headers and body' (@($detail.request_headers).Count -gt 0 -and @($detail.response_headers).Count -gt 0 -and $body -match '(?i)<html' -and $body -match 'baidu') "request headers=$(@($detail.request_headers).Count) response headers=$(@($detail.response_headers).Count) body chars=$($body.Length)"
+        Check 'plaintext record: headers and body' (@($detail.request_headers).Count -gt 0 -and @($detail.response_headers).Count -gt 0 -and $body -match '(?i)<html' -and $body -match [regex]::Escape($PageWord)) "request headers=$(@($detail.request_headers).Count) response headers=$(@($detail.response_headers).Count) body chars=$($body.Length)"
     }
 
     $page = Find-Http @{ from = $t0; text = $marker; limit = 20 }
@@ -159,7 +163,7 @@ try {
         }
     }
 
-    $page = Find-Http @{ from = $t0; text = 'jQuery'; host = 'code.jquery.com'; limit = 20 }
+    $page = Find-Http @{ from = $t0; text = $ScriptWord; host = ([uri]$ScriptUrl).Host; limit = 20 }
     Check 'full-text search finds a word from a response body' ($page.total -ge 1) "rows=$($page.total)"
     $leak = Sk query_http @{ from = $t0; text = 'abc123secret'; limit = 5 }
     Check 'redacted values are not in the search index' ($leak.total -eq 0) "rows=$($leak.total)"
@@ -169,7 +173,7 @@ try {
     Check 'flow records: marked decrypted, original destination kept' ($flows.Count -ge 3 -and @($flows | Where-Object { -not $_.decrypted -or $_.remote_ip -like '127.*' -or -not $_.remote_host }).Count -eq 0) (($flows | ForEach-Object { "{0}/{1}/{2}" -f $_.remote_host, $_.remote_ip, $_.decrypted }) -join ' ')
 
     # --- broken upstream certificates must stay broken ------------------------------------
-    foreach ($bad in @('expired.badssl.com', 'self-signed.badssl.com', 'wrong.host.badssl.com', 'untrusted-root.badssl.com')) {
+    foreach ($bad in $InvalidHosts) {
         $reachable = Get-Issuer $bad
         if (-not $reachable) {
             Write-Output "SKIP  $bad is not reachable from here"
@@ -203,16 +207,16 @@ try {
     # --- QUIC -----------------------------------------------------------------------------------
     $tq = NowMs
     $udp = New-Object System.Net.Sockets.UdpClient
-    try { $null = $udp.Send((New-Object byte[] 1200), 1200, '1.1.1.1', 443) } catch { } finally { $udp.Close() }
+    try { $null = $udp.Send((New-Object byte[] 1200), 1200, $QuicAddress, 443) } catch { } finally { $udp.Close() }
     Start-Sleep -Seconds 3
-    $page = Sk query_flows @{ from = $tq; protocol = 'udp'; remote_port = 443; remote_ip = '1.1.1.1'; limit = 10 }
+    $page = Sk query_flows @{ from = $tq; protocol = 'udp'; remote_port = 443; remote_ip = $QuicAddress; limit = 10 }
     Check 'QUIC: UDP 443 from an in-scope program is blocked' (@($page.rows | Where-Object { $_.action -eq 'blocked' }).Count -ge 1) (($page.rows | ForEach-Object { $_.action }) -join ',')
     Set-Tls { param($t) $t.block_quic = $false }
     $tq = NowMs
     $udp = New-Object System.Net.Sockets.UdpClient
-    try { $null = $udp.Send((New-Object byte[] 1200), 1200, '1.1.1.1', 443) } catch { } finally { $udp.Close() }
+    try { $null = $udp.Send((New-Object byte[] 1200), 1200, $QuicAddress, 443) } catch { } finally { $udp.Close() }
     Start-Sleep -Seconds 3
-    $page = Sk query_flows @{ from = $tq; protocol = 'udp'; remote_port = 443; remote_ip = '1.1.1.1'; limit = 10 }
+    $page = Sk query_flows @{ from = $tq; protocol = 'udp'; remote_port = 443; remote_ip = $QuicAddress; limit = 10 }
     Check 'QUIC: allowed again when the option is off' (@($page.rows | Where-Object { $_.action -eq 'blocked' }).Count -eq 0) (($page.rows | ForEach-Object { $_.action }) -join ',')
     Set-Tls { param($t) $t.block_quic = $true }
 

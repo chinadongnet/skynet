@@ -213,6 +213,54 @@ try {
                 break
             }
         }
+        function Wait-Element([string]$Label, [bool]$Link=$false) {
+            $until = (Get-Date).AddSeconds(7)
+            $byName = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$Label)
+            do {
+                $p.Refresh()
+                $window = [Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
+                $found = $window.FindAll([Windows.Automation.TreeScope]::Descendants,$byName)
+                foreach ($node in $found) {
+                    if (!$Link -or $node.Current.ControlType -eq [Windows.Automation.ControlType]::Hyperlink) {return $node}
+                }
+                Start-Sleep -Milliseconds 200
+            } while ((Get-Date) -lt $until)
+            throw "Missing UI element $Label"
+        }
+        function Invoke-Element([string]$Label, [bool]$Link=$false) {
+            $button = Wait-Element $Label $Link
+            if ($button.Current.ControlType -eq [Windows.Automation.ControlType]::TabItem) {
+                $button.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+            } else {
+                $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            }
+        }
+        try {
+            if (!(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'ui.recovered'))) { throw 'No warning recovery' }
+            foreach ($page in @(
+                @('实时连接','过滤实时连接'), @('拦截询问','最近的结果'), @('规则','新建规则'),
+                @('历史与统计','按程序过滤'), @('明文流量','全文检索'), @('设置','服务与驱动')
+            )) {
+                Invoke-Element $page[0] $true
+                $null = Wait-Element $page[1]
+                if ($page[0] -eq '实时连接') {
+                    Invoke-Element '暂停'
+                    Invoke-Element '继续'
+                    $null = Wait-Element '暂停'
+                }
+                if ($page[0] -eq '规则') {
+                    Invoke-Element '新建规则'
+                    Invoke-Element '取消'
+                }
+                if ($page[0] -eq '历史与统计') {
+                    Invoke-Element '分组统计'
+                    $null = Wait-Element '点一行查看该组的精确匹配记录'
+                }
+                Add-Content -LiteralPath (Join-Path $PSScriptRoot 'ui.pages') -Value $page[0] -Encoding UTF8
+            }
+        } catch {
+            Set-Content -LiteralPath (Join-Path $PSScriptRoot 'ui.failure') -Value $_.Exception.Message -Encoding UTF8
+        }
         $p.WaitForExit()
         Set-Content -LiteralPath (Join-Path $PSScriptRoot 'ui.log') -Value "UI exit $($p.ExitCode)"
     }
@@ -329,6 +377,22 @@ try {
         while (!(Test-Path -LiteralPath $flag) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 300 }
         Assert-Result (Test-Path -LiteralPath $flag) "P02 desktop exclusion warning $phase"
     }
+    $deadline = (Get-Date).AddSeconds(45)
+    $pages = Join-Path $data 'ui.pages'
+    $failure = Join-Path $data 'ui.failure'
+    $checked = 0
+    do {
+        Start-Sleep -Milliseconds 300
+        if (Test-Path -LiteralPath $failure) {throw (Get-Content -LiteralPath $failure -Raw -Encoding UTF8)}
+        if (Test-Path -LiteralPath $pages) {
+            $seen = @(Get-Content -LiteralPath $pages -Encoding UTF8)
+            while ($checked -lt $seen.Count) {
+                Write-Output "PASS desktop page $($seen[$checked])"
+                $checked++
+            }
+        }
+    } while ($checked -lt 6 -and (Get-Date) -lt $deadline)
+    if ($checked -ne 6) {throw "Only $checked desktop pages verified"}
 } finally {
     try {
         try {

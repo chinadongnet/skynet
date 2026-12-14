@@ -7,7 +7,9 @@
 # NOTE: keep this file ASCII-only.
 param(
     [int]$Seconds = 60,
-    [int]$Workers = 16
+    [int]$Workers = 16,
+    [string]$TestUrl = 'https://www.baidu.com/',
+    [string]$TestAddress
 )
 
 . (Join-Path $PSScriptRoot 'common.ps1')
@@ -36,9 +38,11 @@ try {
     # A short wait keeps the test short; nothing is answered. The targets are
     # closed ports on the default gateway: the connections are held before the
     # first packet leaves, so the gateway never sees them. (Loopback targets
-    # would not do: loopback connections are never prompted for.)
+    # would not do: loopback without an explicit Ask is exempt.)
     Set-SkSettings { param($s) $s.mode = 'block'; $s.pend_timeout_secs = 5; $s.offline_policy = 'allow' }
-    $gateway = (Get-NetRoute -DestinationPrefix '0.0.0.0/0' | Sort-Object RouteMetric | Select-Object -First 1).NextHop
+    $gateway = $TestAddress
+    if (!$gateway) { $gateway = (Get-NetRoute -DestinationPrefix '0.0.0.0/0' | Sort-Object RouteMetric | Select-Object -First 1).NextHop }
+    if (!$gateway) { throw 'Supply -TestAddress on isolated networks' }
     $targets = @("${gateway}:9", "${gateway}:19", "${gateway}:7")
 
     # --- flood of unanswered prompts ---------------------------------------------
@@ -77,19 +81,19 @@ try {
     Check 'flood: pending count returns to 0' ($stats -and $stats.pending_now -eq 0) ($stats | ConvertTo-Json -Compress)
     Check 'flood: no prompt left open' (@(Sk list_prompts).Count -eq 0) ''
     Set-SkSettings { param($s) $s.mode = 'block'; $s.pend_timeout_secs = 60 }
-    $curl = Start-Curl -Url 'https://www.baidu.com/' -MaxTime 30
+    $curl = Start-Curl -Url $TestUrl -MaxTime 30
     $prompt = Wait-Prompt 'curl.exe' 10
     if ($prompt) { Resolve-SkPrompt $prompt $true }
     Check 'flood: prompt and allow still work afterwards' (Test-HttpOk (Wait-Curl -Curl $curl -TimeoutSeconds 40)) ''
 
     # --- stop the service while connections are pending -----------------------------
-    $curls = 1..8 | ForEach-Object { Start-Curl -Url 'https://www.baidu.com/' -MaxTime 40 }
+    $curls = 1..8 | ForEach-Object { Start-Curl -Url $TestUrl -MaxTime 40 }
     $null = Wait-Prompt 'curl.exe' 10
     Start-Sleep -Seconds 1
     $before = (Sk get_status).driver_stats.pending_now
     Stop-Service SkynetService -Force
-    $codes = $curls | ForEach-Object { Wait-Curl -Curl $_ -TimeoutSeconds 45 }
-    $hung = @($codes | Where-Object { $null -eq $_ }).Count
+    $codes = @($curls | ForEach-Object { Wait-Curl -Curl $_ -TimeoutSeconds 45 })
+    $hung = $curls.Count - @($codes | Where-Object { $_ -match '^\d{3}$' }).Count
     Check 'service stopped with pended connections: nothing hangs' ($before -gt 0 -and $hung -eq 0) "pending before=$before codes=$($codes -join ',')"
     Check 'service stopped: driver still running' ((Get-DriverState) -eq 'Running') ''
 
@@ -97,7 +101,7 @@ try {
     Start-Service SkynetService
     Restart-SkService
     Set-SkSettings { param($s) $s.mode = 'block'; $s.pend_timeout_secs = 60 }
-    $curls = 1..8 | ForEach-Object { Start-Curl -Url 'https://www.baidu.com/' -MaxTime 40 }
+    $curls = 1..8 | ForEach-Object { Start-Curl -Url $TestUrl -MaxTime 40 }
     $null = Wait-Prompt 'curl.exe' 10
     Start-Sleep -Seconds 1
     $before = (Sk get_status).driver_stats.pending_now
@@ -107,11 +111,11 @@ try {
     & sc.exe stop skynet | Out-Null
     $deadline = (Get-Date).AddSeconds(30)
     while ((Get-DriverState) -ne 'Stopped' -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
-    Check 'driver stops with pended connections' ((Get-DriverState) -eq 'Stopped') "pending before=$before state=$(Get-DriverState)"
-    $codes = $curls | ForEach-Object { Wait-Curl -Curl $_ -TimeoutSeconds 45 }
-    $hung = @($codes | Where-Object { $null -eq $_ }).Count
+    Check 'driver stops with pended connections' ($before -gt 0 -and (Get-DriverState) -eq 'Stopped') "pending before=$before state=$(Get-DriverState)"
+    $codes = @($curls | ForEach-Object { Wait-Curl -Curl $_ -TimeoutSeconds 45 })
+    $hung = $curls.Count - @($codes | Where-Object { $_ -match '^\d{3}$' }).Count
     Check 'driver stopped: nothing hangs' ($hung -eq 0) "codes=$($codes -join ',')"
-    Check 'driver stopped: network works without the driver' (Test-HttpOk (Invoke-Curl 'https://www.baidu.com/' 30)) ''
+    Check 'driver stopped: network works without the driver' (Test-HttpOk (Invoke-Curl $TestUrl 30)) ''
 
     Start-Service SkynetService
     Restart-SkService

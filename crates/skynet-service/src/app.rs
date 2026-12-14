@@ -94,6 +94,7 @@ const CAPTURE_QUEUE_CAPACITY: usize = 4096;
 
 /// 代理的输出先进有界队列，由专门的线程交给核心（写库可能慢，不能挡住转发）。
 struct ChannelSink {
+    core: Arc<std::sync::OnceLock<std::sync::Weak<Core>>>,
     tx: mpsc::SyncSender<ProxyEvent>,
     dropped: Arc<AtomicU64>,
 }
@@ -108,7 +109,9 @@ impl ChannelSink {
 
 impl CaptureSink for ChannelSink {
     fn connection(&self, conn: &ConnInfo, mode: ConnMode) {
-        self.try_push(ProxyEvent::Connection(conn.clone(), mode));
+        if let Some(core) = self.core.get().and_then(std::sync::Weak::upgrade) {
+            core.note_proxy_connection(conn, mode);
+        }
     }
     fn exchange(&self, conn: &ConnInfo, exchange: Exchange) {
         self.try_push(ProxyEvent::Exchange(conn.clone(), Box::new(exchange)));
@@ -167,6 +170,7 @@ pub fn run(options: Options, wait: impl FnOnce(&tokio::runtime::Runtime)) -> Res
             runtime: runtime.handle().clone(),
         },
         Arc::new(ChannelSink {
+            core: core_slot.clone(),
             tx: proxy_events,
             dropped: capture_dropped.clone(),
         }),
@@ -182,16 +186,12 @@ pub fn run(options: Options, wait: impl FnOnce(&tokio::runtime::Runtime)) -> Res
 
     let _ = core_slot.set(Arc::downgrade(&core));
 
-    // 服务启动之前解析过的名字不会再出现在网络上，从系统的 DNS 缓存里补上，
-    // 否则按域名写的规则对这些地址不起作用。放在后台做，不耽误启动。
-    {
-        let core = core.clone();
-        let _ = std::thread::Builder::new().name("skynet-dnsseed".into()).spawn(move || {
-            let answers = crate::dnscache::read_system_cache();
-            let added = core.seed_names(&answers);
-            tracing::info!(names = answers.len(), addresses = added, "已从系统 DNS 缓存补上域名");
-        });
-    }
+    // 先导入系统已有解析，再接入后端，避免第一条连接抢在缓存初始化之前。
+    // 只查本机缓存，不发网络请求。
+    let answers = crate::dnscache::read_system_cache();
+    let added = core.seed_names(&answers);
+    tracing::info!(names = answers.len(), addresses = added, "已从系统 DNS 缓存补上域名");
+    drop(answers);
 
     let stop = Arc::new(AtomicBool::new(false));
     let capture_stop = Arc::new(AtomicBool::new(false));

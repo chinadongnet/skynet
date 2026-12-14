@@ -6,6 +6,10 @@
 #
 # NOTE: keep this file ASCII-only.
 param(
+    [string]$HostA = 'www.baidu.com',
+    [string]$HostB = 'www.bing.com',
+    [string]$PlainHost = 'www.example.com',
+    [string]$HostFragment = 'baidu',
     # Something a few hundred KB or more, served without compression, to compare
     # the byte counters against. The first one that downloads is used.
     [string[]]$DownloadUrls = @(
@@ -31,9 +35,9 @@ try {
 
     $t0 = NowMs
     Start-Sleep -Milliseconds 200
-    $null = Invoke-Curl 'https://www.baidu.com/'
-    $null = Invoke-Curl 'https://www.bing.com/'
-    $null = Invoke-Curl 'http://www.example.com/'
+    $null = Invoke-Curl "https://$HostA/"
+    $null = Invoke-Curl "https://$HostB/"
+    $null = Invoke-Curl "http://$PlainHost/"
     $null = & "$env:SystemRoot\System32\cmd.exe" /c "nslookup -timeout=3 -retry=1 example.com. 2>nul"
     # A flow is written when it ends; give the driver's close notification and
     # the service's batch writer a moment.
@@ -44,13 +48,13 @@ try {
     $mine = (Sk query_flows @{ from = $t0; app = 'curl.exe'; limit = 100 })
     $hosts = @($mine.rows | ForEach-Object { $_.remote_host } | Where-Object { $_ } | Sort-Object -Unique)
     Check 'curl flows are in the history' ($mine.total -ge 3) "total=$($mine.total)"
-    Check 'TLS flows carry the host name (DNS or SNI)' (($hosts -contains 'www.baidu.com') -and ($hosts -contains 'www.bing.com')) ($hosts -join ',')
-    Check 'plain HTTP flow carries the host name' ($hosts -contains 'www.example.com') ''
+    Check 'TLS flows carry the host name (DNS or SNI)' (($hosts -contains $HostA) -and ($hosts -contains $HostB)) ($hosts -join ',')
+    Check 'plain HTTP flow carries the host name' ($hosts -contains $PlainHost) ''
     Check 'app details are stored' (All $mine.rows { param($r) $r.app.name -eq 'curl.exe' -and $r.app.signature -eq 'valid' -and $r.app.path -like '*\System32\curl.exe' }) ''
 
     # --- filters --------------------------------------------------------------------
-    $page = Sk query_flows @{ from = $t0; host = 'BAIDU'; limit = 100 }
-    Check 'filter: host substring, case-insensitive' (All $page.rows { param($r) $r.remote_host -like '*baidu*' }) "rows=$($page.total)"
+    $page = Sk query_flows @{ from = $t0; host = $HostFragment.ToUpperInvariant(); limit = 100 }
+    Check 'filter: host substring, case-insensitive' (All $page.rows { param($r) $r.remote_host -like "*$HostFragment*" }) "rows=$($page.total)"
 
     $page = Sk query_flows @{ from = $t0; app = 'curl'; remote_port = 80; limit = 100 }
     Check 'filter: remote port' (All $page.rows { param($r) $r.remote_port -eq 80 }) "rows=$($page.total)"
@@ -83,7 +87,7 @@ try {
     $rule = New-Rule @{ name = 'test block curl'; action = 'block'; app_path = '*\curl.exe' }
     Start-Sleep -Milliseconds 500
     $tb = NowMs
-    $null = Invoke-Curl 'https://www.baidu.com/' 10
+    $null = Invoke-Curl "https://$HostA/" 10
     Start-Sleep -Seconds 3
     $page = Sk query_flows @{ from = $tb; app = 'curl'; action = 'blocked'; limit = 100 }
     Check 'filter: action=blocked finds the refused attempt' ($page.total -ge 1 -and (All $page.rows { param($r) $r.action -eq 'blocked' -and $r.rule_id -eq $rule.id })) "rows=$($page.total)"
@@ -95,7 +99,7 @@ try {
     $curlStat = $stats | Where-Object { $_.key -like '*\curl.exe' }
     Check 'stats by app' ($curlStat -and $curlStat.flows -ge 3 -and $curlStat.bytes_in -gt 0 -and $curlStat.blocked -ge 1) ($curlStat | ConvertTo-Json -Compress)
     $stats = @(Sk query_stats @{ from = $t0; group_by = 'host'; app = 'curl'; limit = 100 })
-    Check 'stats by host' (@($stats | Where-Object { $_.key -eq 'www.baidu.com' }).Count -eq 1) (($stats | ForEach-Object { $_.key }) -join ',')
+    Check 'stats by host' (@($stats | Where-Object { $_.key -eq $HostA }).Count -eq 1) (($stats | ForEach-Object { $_.key }) -join ',')
     $stats = @(Sk query_stats @{ from = $t0; group_by = 'remote_port'; app = 'curl'; limit = 100 })
     Check 'stats by port' ((@($stats | Where-Object { $_.key -eq 'tcp/443' }).Count -eq 1) -and (@($stats | Where-Object { $_.key -eq 'tcp/80' }).Count -eq 1)) (($stats | ForEach-Object { $_.key }) -join ',')
     $stats = @(Sk query_stats @{ from = $t0; group_by = 'publisher'; limit = 100 })
@@ -137,7 +141,7 @@ try {
     $totalAfter = (Sk query_flows @{ limit = 1 }).total
     Check 'history survives a service restart' ($totalAfter -ge $totalBefore -and @($again.rows | Where-Object { $_.id -eq $keep.id }).Count -eq 1) "before=$totalBefore after=$totalAfter"
     $newer = Sk query_flows @{ limit = 1 }
-    $null = Invoke-Curl 'https://www.baidu.com/'
+    $null = Invoke-Curl "https://$HostA/"
     Start-Sleep -Seconds 6
     $latest = @((Sk query_flows @{ app = 'curl'; limit = 1 }).rows)[0]
     Check 'flow ids keep increasing after a restart' ($latest.id -gt $keep.id) "old=$($keep.id) new=$($latest.id)"

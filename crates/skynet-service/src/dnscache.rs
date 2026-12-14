@@ -1,87 +1,27 @@
-//! 启动时从 Windows 的 DNS 客户端缓存里补上"地址 → 域名"的对应关系。
-//!
-//! 域名是靠驱动截到的 DNS 应答认出来的（见 [`crate::names`]）。服务启动或重启之前
-//! 解析过的名字还留在系统的 DNS 缓存里，程序再连这些地方时系统不会重新查询，服务也就
-//! 认不出域名——按域名写的规则对这些连接不起作用，直到系统缓存过期为止。
-//! 所以服务启动时把系统缓存读一遍。只读，不发任何网络请求，也不改动系统缓存。
-//!
-//! 缓存里有哪些名字要靠 `DnsGetCacheDataTable` 列出来（`ipconfig /displaydns` 用的就是它）。
-//! 这个函数没有写进 SDK 的头文件，所以运行时按名字去找，找不到就当缓存是空的；
-//! 每个名字对应的地址再用有文档的 `DnsQuery_W`（只查缓存）取出来。
+//! 启动时通过 Windows 的 MSFT_DNSClientCache 读取本机缓存。
+//! 直接取已解析的地址，避免枚举后再次查询时返回空记录。此处不发网络请求。
+use std::net::IpAddr;
+use std::time::Duration;
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::ptr;
-
-use windows_sys::Win32::NetworkManagement::Dns::{
-    DnsFree, DnsFreeRecordList, DnsQuery_W, DNS_QUERY_NO_WIRE_QUERY, DNS_RECORDA, DNS_RECORDW, DNS_TYPE_A,
-    DNS_TYPE_AAAA,
+use windows::core::{w, BSTR, PCWSTR};
+use windows::Win32::System::{
+    Com::{
+        CoCreateInstance, CoInitializeEx, CoSetProxyBlanket, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_MULTITHREADED, EOAC_NONE, RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE,
+    },
+    Rpc::{RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE},
+    Variant::VARIANT,
+    Wmi::{
+        IWbemClassObject, IWbemLocator, WbemLocator, WBEM_FLAG_CONNECT_USE_MAX_WAIT,
+        WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_RETURN_IMMEDIATELY,
+    },
 };
-use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
 
 use crate::names::DnsAnswer;
 
-/// 最多读这么多个名字。系统缓存一般只有几十到几百条。
-const MAX_NAMES: usize = 4096;
-/// 域名的最大长度（字符）。
+const MAX_RECORDS: usize = 4096;
 const MAX_NAME_CHARS: usize = 253;
 
-/// `DnsGetCacheDataTable` 返回的链表节点。只用到前三个字段。
-#[repr(C)]
-struct CacheEntry {
-    next: *mut CacheEntry,
-    name: *const u16,
-    record_type: u16,
-    _data_length: u16,
-    _flags: u32,
-}
-
-type GetCacheDataTable = unsafe extern "system" fn(*mut *mut CacheEntry) -> i32;
-
-/// 系统缓存里有地址记录的名字（以 0 结尾的 UTF-16）和记录类型。
-fn cached_names() -> Vec<(Vec<u16>, u16)> {
-    let dll: Vec<u16> = "dnsapi.dll".encode_utf16().chain(Some(0)).collect();
-    let mut names = Vec::new();
-    // SAFETY: 字符串都以 0 结尾；函数按它实际的签名调用；链表节点在本函数里只读，
-    // 每个指针在解引用前都检查过是否为空，名字的长度有上限。
-    unsafe {
-        let module = LoadLibraryExW(dll.as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if module.is_null() {
-            return names;
-        }
-        let Some(function) = GetProcAddress(module, c"DnsGetCacheDataTable".as_ptr().cast()) else {
-            return names;
-        };
-        let function: GetCacheDataTable = std::mem::transmute(function);
-
-        let mut head: *mut CacheEntry = ptr::null_mut();
-        if function(&mut head) == 0 {
-            return names;
-        }
-        // 这张表故意不释放：它由系统的 RPC 存根分配，该用哪个函数释放没有文档，
-        // 用错了会破坏堆。服务每次启动只读一次，大小不过几十 KB。
-        let mut entry = head;
-        while !entry.is_null() && names.len() < MAX_NAMES {
-            let current = &*entry;
-            if !current.name.is_null()
-                && (current.record_type == DNS_TYPE_A || current.record_type == DNS_TYPE_AAAA)
-            {
-                let mut length = 0;
-                while length <= MAX_NAME_CHARS && *current.name.add(length) != 0 {
-                    length += 1;
-                }
-                if length > 0 && length <= MAX_NAME_CHARS {
-                    let mut name = std::slice::from_raw_parts(current.name, length).to_vec();
-                    name.push(0);
-                    names.push((name, current.record_type));
-                }
-            }
-            entry = current.next;
-        }
-    }
-    names
-}
-
-/// 把缓存里的名字整理成和 DNS 应答里一样的写法；不像主机名的返回 `None`。
 fn clean_name(raw: &[u16]) -> Option<String> {
     let name = String::from_utf16(raw).ok()?;
     let name = name.trim_end_matches('.').to_ascii_lowercase();
@@ -89,62 +29,106 @@ fn clean_name(raw: &[u16]) -> Option<String> {
         && name.len() <= MAX_NAME_CHARS
         && name
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
     acceptable.then_some(name)
 }
 
-/// 只查系统缓存，取一个名字的地址。
-fn cached_addresses(name: &[u16], record_type: u16) -> Vec<IpAddr> {
-    let mut addresses = Vec::new();
-    let mut records: *mut DNS_RECORDA = ptr::null_mut();
-    // SAFETY: name 以 0 结尾；DNS_QUERY_NO_WIRE_QUERY 保证不发网络请求；
-    // 返回的记录链表只读，用完交还给 DnsFree。
-    unsafe {
-        let status = DnsQuery_W(
-            name.as_ptr(),
-            record_type,
-            DNS_QUERY_NO_WIRE_QUERY,
-            ptr::null_mut(),
-            &mut records,
-            ptr::null_mut(),
-        );
-        if status != 0 || records.is_null() {
-            return addresses;
-        }
-        let mut record = records.cast::<DNS_RECORDW>();
-        while !record.is_null() {
-            let current = &*record;
-            match current.wType {
-                DNS_TYPE_A if current.wDataLength as usize >= 4 => {
-                    // 地址在内存里是网络字节序。
-                    addresses.push(IpAddr::V4(Ipv4Addr::from(current.Data.A.IpAddress.to_ne_bytes())));
-                }
-                DNS_TYPE_AAAA if current.wDataLength as usize >= 16 => {
-                    addresses.push(IpAddr::V6(Ipv6Addr::from(current.Data.AAAA.Ip6Address.IP6Byte)));
-                }
-                // CNAME 之类：链上的地址都算在被查询的名字头上。
-                _ => {}
-            }
-            record = current.pNext;
-        }
-        DnsFree(records.cast(), DnsFreeRecordList);
+fn answer(entry: &[u16], data: &str, kind: u32, ttl: u32) -> Option<DnsAnswer> {
+    let name = clean_name(entry)?;
+    let ip: IpAddr = data.parse().ok()?;
+    if ttl == 0 || !matches!((kind, ip), (1, IpAddr::V4(_)) | (28, IpAddr::V6(_))) {
+        return None;
     }
-    addresses
+    Some(DnsAnswer {
+        name,
+        addresses: vec![ip],
+    })
 }
 
-/// 读出系统 DNS 缓存里所有"名字 → 地址"的对应关系。读不到时返回空列表。
-pub fn read_system_cache() -> Vec<DnsAnswer> {
-    let mut answers = Vec::new();
-    for (raw, record_type) in cached_names() {
-        let Some(name) = clean_name(&raw[..raw.len() - 1]) else {
-            continue;
-        };
-        let addresses = cached_addresses(&raw, record_type);
-        if !addresses.is_empty() {
-            answers.push(DnsAnswer { name, addresses });
+fn parse_row(row: &IWbemClassObject) -> Option<DnsAnswer> {
+    let field = |key: PCWSTR| {
+        let mut value = VARIANT::default();
+        // SAFETY: 字段名为静态宽字符串，VARIANT 独占且在离开作用域时释放。
+        unsafe { row.Get(key, 0, &mut value, None, None).ok()? };
+        Some(value)
+    };
+    let entry = BSTR::try_from(&field(w!("Entry"))?).ok()?;
+    let data = BSTR::try_from(&field(w!("Data"))?).ok()?;
+    let kind = u32::try_from(&field(w!("Type"))?).ok()?;
+    let ttl = u32::try_from(&field(w!("TimeToLive"))?).ok()?;
+    answer(&entry, &data.to_string(), kind, ttl)
+}
+
+fn query_cache() -> windows::core::Result<Vec<DnsAnswer>> {
+    struct ComGuard;
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            // SAFETY: 仅在本线程成功初始化之后创建，晚于所有 COM 对象释放。
+            unsafe { CoUninitialize() };
         }
     }
-    answers
+    // SAFETY: COM 接口、枚举器和结果全部限制在这个线程。只查本机固定命名空间。
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+        let _guard = ComGuard;
+        let locator: IWbemLocator = CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER)?;
+        let empty = BSTR::new();
+        let service = locator.ConnectServer(
+            &BSTR::from(r"ROOT\StandardCimv2"),
+            &empty,
+            &empty,
+            &empty,
+            WBEM_FLAG_CONNECT_USE_MAX_WAIT.0,
+            &empty,
+            None,
+        )?;
+        CoSetProxyBlanket(
+            &service,
+            RPC_C_AUTHN_WINNT,
+            RPC_C_AUTHZ_NONE,
+            PCWSTR::null(),
+            RPC_C_AUTHN_LEVEL_CALL,
+            RPC_C_IMP_LEVEL_IMPERSONATE,
+            None,
+            EOAC_NONE,
+        )?;
+        let rows = service.ExecQuery(
+            &BSTR::from("WQL"),
+            &BSTR::from("SELECT Entry, Data, Type, TimeToLive FROM MSFT_DNSClientCache WHERE Status=0 AND Section=1 AND (Type=1 OR Type=28)"),
+            WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None,
+        )?;
+        let mut answers = Vec::new();
+        for _ in 0..MAX_RECORDS {
+            let mut row = [None];
+            let mut count = 0;
+            rows.Next(1000, &mut row, &mut count).ok()?;
+            let Some(obj) = row[0].as_ref() else { break };
+            if let Some(entry) = parse_row(obj) {
+                answers.push(entry);
+            }
+        }
+        Ok(answers)
+    }
+}
+
+/// 只导入一次。系统管理服务不可用或过慢时照常启动，继续从驱动学习域名。
+pub fn read_system_cache() -> Vec<DnsAnswer> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let worker = std::thread::Builder::new()
+        .name("skynet-dnsseed".into())
+        .spawn(move || {
+            let _ = tx.send(query_cache());
+        });
+    if let Err(error) = worker {
+        tracing::warn!(%error, "无法创建 DNS 缓存读取线程");
+        return Vec::new();
+    }
+    match rx.recv_timeout(Duration::from_secs(2)) {
+        Ok(Ok(answers)) => return answers,
+        Ok(Err(error)) => tracing::warn!(%error, "系统 DNS 缓存读取失败"),
+        Err(error) => tracing::warn!(%error, "未及时取得系统 DNS 缓存"),
+    }
+    Vec::new()
 }
 
 #[cfg(test)]
@@ -152,10 +136,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn import_only_live_address_records() {
+        let name: Vec<_> = "Alpha.E.Test.".encode_utf16().collect();
+        assert_eq!(
+            answer(&name, "192.0.2.10", 1, 60).unwrap().name,
+            "alpha.e.test"
+        );
+        assert!(answer(&name, "fd41:ec::10", 28, 1).is_some());
+        assert!(answer(&name, "fd41:ec::10", 1, 1).is_none());
+        assert!(answer(&name, "192.0.2.10", 1, 0).is_none());
+        assert!(answer(&name, "192.0.2.10", 5, 60).is_none());
+        assert!(answer(&name, "not an IP", 1, 60).is_none());
+    }
+
+    #[test]
     fn names_are_normalised_like_dns_answers() {
         let utf16 = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
-        assert_eq!(clean_name(&utf16("WWW.Example.COM.")).as_deref(), Some("www.example.com"));
-        assert_eq!(clean_name(&utf16("_srv.host-1.local")).as_deref(), Some("_srv.host-1.local"));
+        assert_eq!(
+            clean_name(&utf16("WWW.Example.COM.")).as_deref(),
+            Some("www.example.com")
+        );
+        assert_eq!(
+            clean_name(&utf16("_srv.host-1.local")).as_deref(),
+            Some("_srv.host-1.local")
+        );
         assert_eq!(clean_name(&utf16("")), None);
         assert_eq!(clean_name(&utf16("bad name")), None);
         assert_eq!(clean_name(&utf16("exa\u{4e2d}mple.com")), None);
