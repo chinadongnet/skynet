@@ -28,6 +28,7 @@ param(
 )
 
 . (Join-Path $PSScriptRoot 'common.ps1')
+. (Join-Path $PSScriptRoot 'pooltags.ps1')
 
 if ((Get-CimInstance Win32_ComputerSystem).Model -notmatch 'Virtual') {
     throw 'this does not look like a virtual machine'
@@ -212,10 +213,16 @@ try {
 
     # Stop everything: this is where Verifier reports leaked pool.
     Stop-Service SkynetService -Force
+    Write-Output ("pool before unload: " + (Get-SkPoolLine))
     & sc.exe stop skynet | Out-Null
     $stopDeadline = (Get-Date).AddSeconds(60)
     while ((Get-Service skynet).Status -ne 'Stopped' -and (Get-Date) -lt $stopDeadline) { Start-Sleep -Milliseconds 500 }
     Check 'driver unloads cleanly after the load (no leak reported by Verifier)' ((Get-Service skynet).Status -eq 'Stopped') "state=$((Get-Service skynet).Status)"
+    $tags = @(Get-SkPoolTags)
+    Write-Output ("pool after unload: " + (Get-SkPoolLine))
+    $flowTag = @($tags | Where-Object { $_.Tag -eq 'SkFl' })
+    Check 'flow contexts allocated and released' ($flowTag.Count -eq 1 -and $flowTag[0].Allocs -gt 0 -and $flowTag[0].Live -eq 0) "allocs=$($flowTag.Allocs) frees=$($flowTag.Frees)"
+    Check 'all known pool tags drained' (@($tags | Where-Object { $_.Live -ne 0 }).Count -eq 0)
     $wfp = Join-Path $env:TEMP 'wfpstate.xml'
     & netsh.exe wfp show state file="$wfp" | Out-Null
     # The driver's sublayer is named 'Skynet', its callouts and filters 'Skynet <what> (IPv4|IPv6)'.

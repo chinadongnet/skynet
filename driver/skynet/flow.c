@@ -36,6 +36,13 @@ typedef struct _SK_FLOW {
     UINT64          ReportedTime;
 } SK_FLOW;
 
+/* STATUS_OBJECT_NAME_EXISTS 也满足 NT_SUCCESS，但 WFP 仍持有原来的上下文。
+ * 只有明确关联成功，新分配的对象才会收到 SkFlowDelete。 */
+#define SK_FLOW_ASSOCIATED(status) ((status) == STATUS_SUCCESS)
+C_ASSERT(SK_FLOW_ASSOCIATED(STATUS_SUCCESS));
+C_ASSERT(!SK_FLOW_ASSOCIATED(STATUS_OBJECT_NAME_EXISTS));
+C_ASSERT(!SK_FLOW_ASSOCIATED(STATUS_INVALID_PARAMETER));
+
 static KSPIN_LOCK   SkFlowLock;
 static LIST_ENTRY   SkFlowList;
 
@@ -134,7 +141,7 @@ VOID NTAPI SkFlowEstablishedClassify(
 
     status = FwpsFlowAssociateContext0(
         flow->FlowId, flow->DataLayerId, flow->DataCalloutId, (UINT64)(ULONG_PTR)flow);
-    if (!NT_SUCCESS(status)) {
+    if (!SK_FLOW_ASSOCIATED(status)) {
         ExFreePoolWithTag(flow, SK_TAG_FLOW);
         return;
     }
@@ -448,8 +455,8 @@ VOID SkFlowDrain(VOID)
         calloutId = flow->DataCalloutId;
         KeReleaseInStackQueuedSpinLock(&lock);
 
-        /* 解除关联会同步触发 SkFlowDelete，由它释放上下文。
-         * 如果流恰好已经自己结束了，这里会失败，忽略即可。 */
+        /* STATUS_SUCCESS 同步回调，STATUS_PENDING 异步回调。流也可能刚刚自行结束。
+         * 上下文仍由 SkFlowDelete 唯一释放，不能在此按返回值重复释放。 */
         (VOID)FwpsFlowRemoveContext0(flowId, layerId, calloutId);
     }
 }
