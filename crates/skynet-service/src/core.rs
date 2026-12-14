@@ -313,6 +313,8 @@ struct State {
     flows: HashMap<u64, ActiveFlow>,
     /// 被重定向的流：（是否 IPv4，本地端口）→ 驱动的流编号。
     redirected: HashMap<(bool, u16), u64>,
+    // HTTP 写库可能晚于进程退出。只短暂保留已关闭的重定向流，不保存正文。
+    closed_redirects: HashMap<(bool, u16), FlowInfo>,
     memos: HashMap<ConnKey, Memo>,
     prompts: BTreeMap<u64, Prompt>,
     request_to_prompt: HashMap<u64, u64>,
@@ -546,6 +548,7 @@ impl Core {
                 names: NameCache::default(),
                 flows: HashMap::new(),
                 redirected: HashMap::new(),
+                closed_redirects: HashMap::new(),
                 memos: HashMap::new(),
                 prompts: BTreeMap::new(),
                 request_to_prompt: HashMap::new(),
@@ -637,6 +640,7 @@ impl Core {
     fn interrupt_flows(&self, state: &mut State) {
         state.memos.clear();
         state.redirected.clear();
+        state.closed_redirects.clear();
         self.proxy_modes.lock().clear();
         state.recent_blocked.clear();
         state.cached_rules.clear();
@@ -1186,6 +1190,11 @@ impl Core {
         }
         flow.info.state = FlowState::Closed;
         flow.info.ended_at = Some(ended_at.max(flow.info.started_at));
+        if let Some(key) = flow.redirected_key {
+            if state.closed_redirects.len() < 4096 || state.closed_redirects.contains_key(&key) {
+                state.closed_redirects.insert(key, flow.info.clone());
+            }
+        }
         self.push(Push::FlowClosed(flow.info.clone()));
         state.closed.push(flow.info);
     }
@@ -1562,11 +1571,11 @@ impl Core {
         let mut records = Vec::new();
         let mut bypassed = false;
         let redact = {
-            let mut state = self.state.lock();
+            let state = self.state.lock();
             for event in events {
                 match event {
                     ProxyEvent::Exchange(conn, exchange) => {
-                        let flow = Self::flow_of(&mut state, &conn).map(|flow| flow.info.clone());
+                        let flow = Self::flow_of(&state, &conn, exchange.started_at_ms).cloned();
                         records.push((conn, *exchange, flow));
                     }
                     ProxyEvent::Bypassed { host, reason, detail } => {
@@ -1598,11 +1607,17 @@ impl Core {
         }
     }
 
-    /// 代理的一条连接对应的流：靠程序那一侧的地址族和本地端口对上。
-    fn flow_of<'a>(state: &'a mut State, conn: &ConnInfo) -> Option<&'a mut ActiveFlow> {
+    /// 只关联请求发起时仍存活且原始端点和进程都一致的流。
+    fn flow_of<'a>(state: &'a State, conn: &ConnInfo, started_at: i64) -> Option<&'a FlowInfo> {
         let key = (conn.client.is_ipv4(), conn.client.port());
-        let flow_id = *state.redirected.get(&key)?;
-        state.flows.get_mut(&flow_id).filter(|flow| ProxyMode::matches(&flow.info, conn))
+        let active = state.redirected.get(&key).and_then(|id| state.flows.get(id));
+        active.map(|flow| &flow.info).into_iter()
+            .chain(state.closed_redirects.get(&key))
+            .find(|flow| {
+                flow.started_at <= started_at
+                    && flow.ended_at.is_none_or(|end| started_at <= end)
+                    && ProxyMode::matches(flow, conn)
+            })
     }
 
     fn http_record(&self, conn: ConnInfo, exchange: Exchange, flow: Option<FlowInfo>) -> HttpRecord {
@@ -1674,6 +1689,9 @@ impl Core {
             if expired {
                 self.rules_changed(&mut state, now);
             }
+            state.closed_redirects.retain(|_, flow| {
+                flow.ended_at.is_some_and(|end| now.saturating_sub(end) < 5_000)
+            });
             state.memos.retain(|_, memo| now - memo.at < MEMO_TTL_MS);
             state.recent_requests.retain(|_, at| now - *at < 30_000);
             state.recent_blocked.retain(|_, last| now - *last < BLOCKED_DEDUP_MS);

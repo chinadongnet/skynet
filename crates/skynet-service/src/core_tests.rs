@@ -1402,7 +1402,7 @@ fn proxy_mode_reconciles_early_events_and_rejects_stale_identity() {
     ] {
         h.core.note_proxy_connection(&other, ConnMode::Decrypted);
         assert!(!h.core.active_flows()[0].decrypted);
-        assert!(Core::flow_of(&mut h.core.state.lock(), &other).is_none());
+        assert!(Core::flow_of(&h.core.state.lock(), &other, now_ms()).is_none());
     }
     {
         let _busy = h.core.state.lock();
@@ -1525,7 +1525,36 @@ fn decrypted_exchanges_are_linked_to_their_flow_and_redacted() {
     assert!(stored[0].decrypted);
     assert_eq!(stored[0].remote_host.as_deref(), Some("www.example.com"));
 
-    // 流已经没了之后才到的记录：按进程号补上程序信息，照样保存。
+    // 进程可以先于写库线程退出。请求始于该流的生存期时仍须保留原始归属。
+    let late_request = |started_at_ms| ProxyEvent::Exchange(
+        conn.clone(),
+        Box::new(Exchange {
+            protocol: "http/1.1",
+            method: "GET".into(),
+            path: "/delayed".into(),
+            started_at_ms,
+            ..Exchange::default()
+        }),
+    );
+    let start = stored[0].started_at;
+    let end = stored[0].ended_at.unwrap();
+    {
+        let state = harness.core.state.lock();
+        assert!(Core::flow_of(&state, &conn, start - 1).is_none());
+        assert!(Core::flow_of(&state, &conn, end + 1).is_none());
+        assert!(Core::flow_of(&state, &ConnInfo { pid: 101, ..conn.clone() }, start).is_none());
+    }
+    harness.core.handle_proxy_events(vec![late_request(start)]);
+    assert!(harness.drain().iter().any(|push| matches!(
+        push, Push::HttpCaptured(row) if row.app_path == BROWSER_DOS
+    )));
+    harness.core.handle_event(Event::Lost { timestamp: 0, count: 1 });
+    harness.core.handle_proxy_events(vec![late_request(start)]);
+    assert!(harness.drain().iter().any(|push| matches!(
+        push, Push::HttpCaptured(row) if row.app_path == r"C:\by-pid\100.exe"
+    )));
+
+    // 跟踪中断后退回按进程号查。
     harness.core.handle_proxy_events(vec![ProxyEvent::Exchange(
         conn,
         Box::new(Exchange {

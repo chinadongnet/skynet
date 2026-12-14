@@ -29,7 +29,7 @@ try {
     $until=(Get-Date).AddSeconds(30)
     do {
         Start-Sleep -Milliseconds 750
-        $http=Sk query_http @{from=$start;host='body.e.test';text=$marker;limit=150}
+        $http=Sk query_http @{from=$start;host='body.e.test';app='curl';text=$marker;limit=150}
         $flows=Sk query_flows @{from=$start;app='curl';remote_port=443;limit=150}
     } while (($http.total -lt 100 -or $flows.total -lt 100) -and (Get-Date) -lt $until)
     $good=@($flows.rows | Where-Object {
