@@ -1,5 +1,7 @@
 # 开发
 
+本轮变更与验证见 [E 阶段集成验收](phase-e-results.md)。安装程序会在导入证书和复制文件前检查已注册的 SkynetService，已停止的服务也算已安装。升级前先备份数据和配套程序，再用原版 `scripts/uninstall.ps1` 保留数据卸载，用新包的 `scripts/install.ps1` 重新安装。重新确认驱动连接、规则、历史和 CA 状态。不要用 `-Purge` 升级。
+
 ## 需要的工具
 
 | 工具 | 用途 | 备注 |
