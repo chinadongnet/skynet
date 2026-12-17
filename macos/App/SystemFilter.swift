@@ -8,6 +8,7 @@ final class SystemFilter: NSObject, OSSystemExtensionRequestDelegate {
     private var request: OSSystemExtensionRequest?
     private var removing = false
     private var client: NSXPCConnection?
+    private let attribution = HostAttribution()
     private var flight: UUID?
     private var needsSnapshot = true
     var available: Bool { !Config.team.isEmpty }
@@ -107,10 +108,16 @@ final class SystemFilter: NSObject, OSSystemExtensionRequestDelegate {
         let id = UUID()
         flight = id
         let finish: (Data?) -> Void = { response in
+            // Decode and look up paths on the XPC reply queue, off the UI thread.
+            let result = response.flatMap { data -> Batch? in
+                guard var batch = try? JSONDecoder().decode(Batch.self, from: data) else { return nil }
+                self.attribution.enrich(&batch)
+                return batch
+            }
             DispatchQueue.main.async {
                 guard self.flight == id else { return }
                 self.flight = nil
-                guard let response, let batch = try? JSONDecoder().decode(Batch.self, from: response) else {
+                guard let batch = result else {
                     self.disconnect()
                     receive(nil, false)
                     return

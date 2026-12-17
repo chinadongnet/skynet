@@ -177,3 +177,15 @@ python3 scripts/macos/identity-report.py --since 2026-12-17T10:33:50+08:00 --unt
 - [流挂起和超时](https://developer.apple.com/documentation/networkextension/nefilternewflowverdict/pause())
 - [Network Extensions 权限](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.networking.networkextension)
 - [系统扩展签名和分发](https://developer.apple.com/documentation/systemextensions)
+
+## v0.1.1（构建 2）应用识别实验
+
+目标是扩展连接的应用名称覆盖率达到 99% 以上。旧版历史不包含审计令牌，无法事后重建来源。请在新版扩展确认连接后开始采样，另行记录匹配正确性和签名验证率。
+
+- 扩展优先使用来源应用的完整审计令牌。系统只提供建连进程时标注「仅建连进程」，该类记录保留在分母。两令牌不同时另列代发进程，同一用户以外只显示通用说明。端口 53 本身不能证明应用归属。
+- 先读取可执行文件及签名。缺少路径时尝试有效签名标识，或通过 proc_pidpath_audittoken 读取路径。按完整令牌缓存，未取得身份键的结果在 1 秒后随新流重试，已验证身份在 60 秒后刷新。PID 只供查看。
+- 未识别的流通过已校验的 XPC 会话附带临时令牌，由宿主再次查询路径。令牌不写入连接历史。路径和辅助 Bundle ID 仅用于显示，不能产生规则身份键。保留验证错误和失败阶段。
+- 实时页「已识别」随当前搜索结果变化。正式统计用上文的只读脚本，选择新版独立时间窗。named 为有可执行路径或有效签名标识的来源应用数，按流计。verified 为具备规则身份键的流数。processOnly 和 delegated 为可与其他项重叠的标记。脚本遇到旧数据不判定是否达标。
+- 以 1,348 条连接为例，至少需要 1,335 条可识别，未归属最多 13 条。建议覆盖日常应用、短连接、DNS 代发和已知测试进程，检查是否有丢失或误归属。自动测试及本地 lsof 快照不能代表真机扩展覆盖率。
+
+运行 `bash scripts/macos/test.sh --live` 检查解析、兼容性和宿主补全，`python3 scripts/macos/test-identity-report.py` 检查时间边界、分母、99% 阈值和旧数据隔离。安装前保留 v0.1.0 开发包。只在用户同意时更新系统扩展，先以观察模式验收。

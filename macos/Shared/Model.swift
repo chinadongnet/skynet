@@ -6,6 +6,39 @@ struct AppID: Codable, Equatable {
     var path = ""
     var signature = "未验证"
     var key = ""   // Verified team + identifier, or a verified code directory hash.
+    // Optional for legacy history and mixed-version XPC.
+    var pid: Int32?
+    var source: String?
+    var issue: String?
+    var relay: String?
+    var bundleID: String?
+    var processOnly: Bool?
+
+    var identified: Bool {
+        guard processOnly != true, name != Identity.unknown, !name.isEmpty else { return false }
+        return !path.isEmpty || source == "signingID" || source == nil
+    }
+
+    mutating func setPath(_ value: String, source: String) {
+        guard value.hasPrefix("/"), value != "/" else { return }
+        path = value
+        name = URL(fileURLWithPath: value).lastPathComponent
+        self.source = source
+    }
+
+    var details: String {
+        let label: String?
+        switch source {
+        case "tokenPath": label = "扩展进程路径"
+        case "hostPath": label = "宿主进程路径"
+        case "signingID": label = "签名标识"
+        case "executable": label = "可执行文件"
+        default: label = nil
+        }
+        let scope = processOnly == true ? "仅建连进程，来源应用未确认" : nil
+        return [scope, pid.map { "PID \($0)" }, label, bundleID, signature, issue, relay.map { "代发进程 \($0)" }]
+            .compactMap { $0 }.joined(separator: " · ")
+    }
 }
 
 enum Outcome: String, Codable, CaseIterable {
@@ -34,7 +67,7 @@ struct Flow: Codable, Identifiable, Equatable {
     }
     var title: String { domain.isEmpty ? endpoint : "\(domain):\(port)" }
     var search: String {
-        [app.name, app.path, app.signature, transport, direction, endpoint, domain, outcome.rawValue].joined(separator: " ")
+        [app.name, app.path, app.details, transport, direction, endpoint, domain, outcome.rawValue].joined(separator: " ")
     }
 }
 
@@ -139,6 +172,8 @@ struct Batch: Codable {
     var lost: Int
     var enabled: Bool
     var snapshot: Bool
+    // Only sent to the authenticated host. Never a field of a persisted Flow.
+    var unresolved: [UUID: Data]?
 }
 @objc(SkynetFilterChannel) protocol FilterChannel {
     func exchange(_ data: Data, reply: @escaping (Data) -> Void)

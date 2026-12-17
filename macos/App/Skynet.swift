@@ -67,7 +67,7 @@ struct Dashboard: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Label(model.status, systemImage: model.confirmed ? "shield.fill" : "eye")
                         .foregroundStyle(model.confirmed ? Color.green : .secondary)
-                    Text("Skynet 0.1  ·  Apple Silicon").font(.caption).foregroundStyle(.secondary)
+                    Text("Skynet 0.1.1  ·  Apple Silicon").font(.caption).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading).padding()
             }
         } detail: {
@@ -112,6 +112,11 @@ struct Dashboard: View {
                         .foregroundStyle(.secondary).font(.callout)
                 }
                 Spacer()
+                if model.online && model.selectedPage == .live && !rows.isEmpty {
+                    let known = rows.filter { $0.app.identified }.count
+                    Text("已识别 \(known)/\(rows.count)").monospacedDigit().font(.callout)
+                        .help("当前列表中有应用路径或签名标识的连接。仅建连进程不计入。")
+                }
                 TextField("应用、域名、IP 或端口", text: $model.search).textFieldStyle(.roundedBorder).frame(width: 210)
                 if model.selectedPage == .history {
                     Button("清空历史") { clear = true }
@@ -121,7 +126,7 @@ struct Dashboard: View {
             }.padding()
             Divider()
             Table(rows, selection: $selection) {
-                TableColumn("应用") { f in Text(f.app.name).lineLimit(1).help(f.app.path) }.width(min: 115, ideal: 165)
+                TableColumn("应用") { f in Text(f.app.name).lineLimit(1).help([f.app.details, f.app.path].filter { !$0.isEmpty }.joined(separator: "\n")) }.width(min: 115, ideal: 165)
                 TableColumn("远端") { f in Text(f.title).lineLimit(1).help(f.endpoint) }.width(min: 155, ideal: 220)
                 TableColumn("协议") { f in Text(f.transport) }.width(42)
                 TableColumn("方向") { f in Text(f.direction) }.width(42)
@@ -140,7 +145,7 @@ struct Dashboard: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 5) {
                         Text("\(flow.app.name)  ·  \(flow.endpoint)  ·  \(flow.start.formatted())").fontWeight(.medium)
-                        Text(flow.app.signature).foregroundStyle(.secondary)
+                        Text(flow.app.details).foregroundStyle(.secondary)
                         if !flow.app.path.isEmpty { Text(flow.app.path).lineLimit(1).truncationMode(.middle) }
                     }.textSelection(.enabled)
                     Spacer()

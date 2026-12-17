@@ -33,7 +33,7 @@ def bundle(path, identifier, executable, extension=False):
     (contents / "MacOS").mkdir(parents=True)
     shutil.copy2(build / executable, contents / "MacOS" / executable)
     info = dict(CFBundleIdentifier=identifier, CFBundleExecutable=executable,
-                CFBundleName=executable, CFBundleVersion="1", CFBundleShortVersionString="0.1.0",
+                CFBundleName=executable, CFBundleVersion="2", CFBundleShortVersionString="0.1.1",
                 CFBundleInfoDictionaryVersion="6.0", LSMinimumSystemVersion="15.0",
                 CFBundlePackageType="SYSX" if extension else "APPL", SkynetTeam=team)
     if extension:
