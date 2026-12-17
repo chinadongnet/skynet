@@ -38,7 +38,7 @@ def verify(mode, app, base):
         req = f'anchor apple generic and identifier "{identifier}" and certificate leaf[subject.OU] = "{team}"'
         subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "-R=" + req, path], check=True)
         ent = plistlib.loads(subprocess.check_output(
-            ["/usr/bin/codesign", "--display", "--entitlements", "-", path]))
+            ["/usr/bin/codesign", "--display", "--entitlements", "-", "--xml", path]))
         require(ent.get("com.apple.developer.team-identifier") == team, "Incorrect entitlement team")
         require("content-filter-provider" in ent.get("com.apple.developer.networking.networkextension", []),
                 f"{identifier}: missing development network entitlement")

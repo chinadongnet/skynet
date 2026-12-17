@@ -77,6 +77,12 @@ open "$(bash scripts/macos/build.sh project)"
 3. 在 Xcode 选择 Skynet 和 My Mac，按 ⌘B 构建。两个目标都应使用同一个付费团队和自动签名。自动签名可能在开发者账户内注册 App ID、创建或更新描述文件。需要先完成登录或设备登记时，按 Xcode 提示操作。用 Product → Show Build Folder in Finder 定位 Debug 下的 Skynet.app。
 4. 若默认标识已被占用，在前面的命令之前设置 `export SKYNET_BASE_ID=net.example.skynet`，将示例改为团队可用的唯一标识。重新生成本机工程，扩展 ID、应用组和 Mach 服务名会随之更新。生成的工程链接原始源码，重新生成会重置临时工程的设置。
 
+如需单独校验 Xcode 构建的开发包，保留上一步导出的 `TEAM_ID`，将下方路径替换为实际位置。校验脚本使用 `codesign --display --entitlements - --xml` 读取签名权限，避免将可读文本当作 plist 解析。
+
+```bash
+python3 scripts/macos/verify-development.py development "/path/to/Debug/Skynet.app" "${SKYNET_BASE_ID:-dev.skynet.firewall}"
+```
+
 ### 命令行签名与校验
 
 安装完整 Xcode 后可以直接构建。脚本默认使用 `/Applications/Xcode.app`，通过 `DEVELOPER_DIR` 可切换版本。使用已有描述文件时运行第一行，允许 Xcode 连接 Apple 更新签名资源时运行第二行。
@@ -138,7 +144,8 @@ spctl --assess --type execute --verbose Skynet.app
 | 规则、IPv4/IPv6、通配符、超时、消息编解码、解析、历史、当前进程身份 | 45 项检查通过 |
 | NSXPCListener 匿名回环 | Request 数据往返通过，未验证系统 Mach 服务注册 |
 | `bash scripts/macos/test.sh --live` | 实测一次采集 67 条连接。当前执行环境未能验证这些连接的应用签名，测试二进制自身身份校验通过。具体记录数会变化，该测试需要至少一条可见连接 |
-| Xcode 开发工程 | 默认与自定义标识均通过未签名构建和嵌入检查。开发签名和系统授权须单独验收 |
+| Xcode 开发工程 | 默认与自定义标识均通过未签名构建和嵌入检查 |
+| Apple Development 签名（2026-12-17） | 默认标识下，主程序和扩展均通过签名、团队、应用组及权限检查。另行核对两个描述文件都包含本机设备标识。开发包压缩后解压复验通过，未安装或启用扩展 |
 | 本地包 | 临时签名和包结构校验通过，未进行完整图形界面操作验收 |
 | Developer ID、系统扩展加载及真机拦截 | 未验证。检测到 Apple Development 身份，仍需 Developer ID 才能走直接分发路径 |
 
