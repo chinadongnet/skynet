@@ -1,6 +1,6 @@
 # Skynet for macOS · 开发与验收
 
-当前开发版为 v0.1.3（构建 4），[版本规划](macos-roadmap.md)列出各阶段验收条件。目标为 macOS 15 及以上的 Apple Silicon。基线为 chinadongnet/skynet 的 23c5e8f。所有改动集中在 macos、scripts/macos 和本文档。Windows 的 WFP 驱动、服务和 Tauri 工程保持原样。
+当前开发版为 v0.1.3（构建 5），[版本规划](macos-roadmap.md)列出各阶段验收条件。目标为 macOS 15 及以上的 Apple Silicon。基线为 chinadongnet/skynet 的 23c5e8f。所有改动集中在 macos、scripts/macos 和本文档。Windows 的 WFP 驱动、服务和 Tauri 工程保持原样。
 
 ## 交付范围
 
@@ -105,7 +105,7 @@ bash scripts/macos/build.sh development --provision
 | 宿主 | `dev.skynet.firewall`，添加 System Extension 安装权限 |
 | 扩展 | `dev.skynet.firewall.filter`，Filter Data Provider |
 | Network Extensions | 两端使用 `content-filter-provider-systemextension` |
-| 应用组与 Mach 服务 | 组名为 `<TEAM_ID>.dev.skynet.firewall.ipc`。服务名后缀随构建号变化，v0.1.2 使用 `.b3`，v0.1.3 使用 `.b4` |
+| 应用组与 Mach 服务 | 组名为 `<TEAM_ID>.dev.skynet.firewall.ipc`。服务名后缀随构建号变化，v0.1.2 使用 `.b3`，v0.1.3 验收版使用 `.b5` |
 | 安装位置 | 宿主放在 /Applications，扩展嵌入 Contents/Library/SystemExtensions |
 
 若应用标识无法注册，需要同步修改 Shared/Model.swift 和 scripts/macos/bundle.py，并使用匹配的新描述文件。将以下示例中的值替换为本机实际配置。
@@ -266,6 +266,14 @@ DNS 应答补全 320 条，历史补全 8 条。仍有 780 条未知，其中 55
 
 ### 待执行的受控真机测试
 
-1. 备份 v0.1.2 后在独立测试机升级，确认构建 4 的握手、观察模式和新流记录。先在观察模式创建两条冲突的测试规则，编辑、排序、暂停和恢复，导出再导入并重启核对。
+1. 备份 v0.1.2 后在独立测试机升级，确认构建 5 的握手、观察模式和新流记录。先在观察模式创建两条冲突的测试规则，编辑、排序、暂停和恢复，导出再导入并重启核对。
 2. 获得授权后仅在受控测试环境开启规则。用已知测试应用与服务端核对一次性和永久允许、拒绝、并发请求及 TCP 30 秒、UDP 8 秒超时。确认推断域名不会触发域名规则。
 3. 分别验证默认离线放行和可选短时策略，检查到期、切换前台用户及恢复会话。完成后关闭规则，恢复原设置。隔离测试不覆盖系统实际丢包、系统授权或网络扩展升级。
+
+### v0.1.3（构建 5）限时真机验收
+
+开发版的设置页提供「开始隔离验收」。仅在已连到扩展且全局规则关闭时使用。验收不修改用户规则，临时策略不延续至离线。扩展校验会话客户端 PID、来源 PID、签名身份、方向和端口。仅测试 Skynet 自身向 chatgpt.com 的出站 443 连接，不发送 HTTP 请求。其他程序继续观察。可手动停止，客户端断连也会结束试验。
+
+七步覆盖 TCP 单次允许与拒绝、TCP 规则允许与拒绝、UDP 规则拒绝、TCP 与 UDP 同时等待超时、TCP 再次允许。通过标准包括允许时 TCP 握手就绪、被拒绝的测试未进入就绪状态、扩展返回对应判定以及两种超时均未提前。单次判定由开发版自动答复，规则测试使用临时策略。结果不能证明真实用户点击、永久规则写入或远端 UDP 收包。
+
+记录起止时间。等待历史写入完成后执行 `python3 scripts/macos/verify-trial.py --since 起始ISO时间 --until 结束ISO时间`。该命令以只读方式核对一个完整窗口的七组判定及其他程序的观察状态，需同时确认设置页的握手结果与恢复观察状态。按 trialID 排除验收记录，避免计入正式域名和应用识别率。
