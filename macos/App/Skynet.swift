@@ -32,12 +32,14 @@ struct MenuContent: View {
 }
 
 enum Page: String, CaseIterable, Identifiable {
-    case live = "实时连接", history = "连接历史", rules = "防火墙规则", settings = "设置"
+    case live = "实时连接", history = "连接历史", traffic = "流量统计", rules = "防火墙规则", settings = "设置"
     var id: Self { self }
+    var usesReport: Bool { self == .history || self == .traffic }
     var icon: String {
         switch self {
         case .live: "waveform.path.ecg"
         case .history: "clock.arrow.circlepath"
+        case .traffic: "chart.bar.xaxis"
         case .rules: "line.3.horizontal.decrease.circle"
         case .settings: "gearshape"
         }
@@ -67,7 +69,7 @@ struct Dashboard: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Label(model.status, systemImage: model.confirmed ? "shield.fill" : "eye")
                         .foregroundStyle(model.confirmed ? Color.green : .secondary)
-                    Text("Skynet 0.1.3  ·  Apple Silicon").font(.caption).foregroundStyle(.secondary)
+                    Text("Skynet 0.1.4  ·  Apple Silicon").font(.caption).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading).padding()
             }
         } detail: {
@@ -99,51 +101,55 @@ struct Dashboard: View {
                 if model.lost > 0 { Text("负载过高，已有 \(model.lost) 次流事件未完整记录。").foregroundStyle(.orange) }
                 switch model.selectedPage ?? .live {
                 case .live, .history: connections
+                case .traffic: TrafficView(model: model)
                 case .rules: RulesView(model: model)
                 case .settings: settings
                 }
             }
             .navigationTitle(model.selectedPage?.rawValue ?? "Skynet")
-            .onChange(of: model.selectedPage) {
+            .onChange(of: model.selectedPage) { old, new in
                 model.search = ""
                 selection = nil
-                if model.selectedPage == .history { model.query() }
+                if new?.usesReport == true {
+                    if old?.usesReport != true { model.query(reload: true) }
+                    else if new == .traffic { model.criteria.focus = nil }
+                } else if old?.usesReport == true {
+                    model.criteria.focus = nil
+                    model.releaseReport()
+                }
             }
+            .onChange(of: model.pageIndex) { selection = nil }
+            .onChange(of: model.criteria) { selection = nil }
             .sheet(item: $model.draft) { rule in
                 RuleEditor(rule: rule, model: model, editing: model.policy.rules.contains { $0.id == rule.id })
             }
             .alert("清空本地连接历史？", isPresented: $clear) {
                 Button("取消", role: .cancel) {}
                 Button("清空", role: .destructive) { model.clearHistory() }
-            } message: { Text("当前连接仍可见。之后收到的新记录和流量更新会继续保存。") }
+            } message: { Text("将清空所有来源的历史，包括筛选条件以外的记录。当前连接仍可见，之后的流量更新会继续保存。") }
         }
     }
 
     private var connections: some View {
         let rows = flows
-        let metrics = rows.reduce(into: DomainCounts()) { $0.add($1) }
+        let metrics = model.selectedPage == .history ? model.report.domains :
+            rows.reduce(into: DomainCounts()) { if $1.trialID == nil { $0.add($1) } }
         return VStack(spacing: 0) {
-            HStack {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("\(rows.count) 条连接").font(.title2.bold()).monospacedDigit()
-                    Text(model.selectedPage == .history ? "最近 10,000 条中最多显示 500 条匹配记录" :
-                            model.online ? "系统过滤扩展 · 每秒更新收发字节" :
-                            model.configured ? "正在等待扩展，未确认拦截状态" : "只读快照 · 每 2 秒刷新，不拦截，暂无字节统计")
-                        .foregroundStyle(.secondary).font(.callout)
-                }
-                Spacer()
-                if model.online && model.selectedPage == .live && !rows.isEmpty {
-                    let known = rows.filter { $0.app.identified }.count
-                    Text("已识别 \(known)/\(rows.count)").monospacedDigit().font(.callout)
-                        .help("当前列表中有应用路径或签名标识的连接。仅建连进程不计入。")
-                }
-                TextField("应用、域名、IP 或端口", text: $model.search).textFieldStyle(.roundedBorder).frame(width: 210)
-                if model.selectedPage == .history {
-                    Button("清空历史") { clear = true }
-                } else if model.online {
-                    Toggle("规则与询问", isOn: $model.policy.enabled).toggleStyle(.switch).disabled(!model.rulesReadable || model.testing)
-                }
-            }.padding()
+            if model.selectedPage == .history {
+                TrafficControls(model: model)
+                HStack {
+                    Text("\(model.report.total.count) 条匹配连接").font(.headline)
+                    Spacer()
+                    Button("上一页") { model.pageIndex -= 1 }.disabled(model.querying || model.pageIndex <= 0)
+                    Text("\(model.pageIndex + 1) / \(model.report.pages)").monospacedDigit()
+                    Button("下一页") { model.pageIndex += 1 }
+                        .disabled(model.querying || model.pageIndex + 1 >= model.report.pages)
+                    Spacer()
+                    Button("清空全部历史", role: .destructive) { clear = true }
+                }.padding(.horizontal).padding(.bottom, 10)
+            } else {
+                liveHeader(rows)
+            }
             Divider()
             if metrics.total > 0 {
                 VStack(alignment: .leading, spacing: 4) {
@@ -155,7 +161,7 @@ struct Dashboard: View {
                     Text("可归属出站中，系统提供 \(metrics.eligibleDirect) · DNS 推断 \(metrics.dnsHints) · 历史推断 \(metrics.priorHints) · 未知 \(metrics.eligible - metrics.known)")
                         .foregroundStyle(.secondary).font(.caption)
                 }.monospacedDigit().padding(.horizontal).padding(.vertical, 8)
-                .help("仅统计当前列表中的扩展记录。可归属范围排除入站、本地与特殊地址、DNS 和发现服务。全量含 DNS 查询名。原始非空率 \(DomainCounts.ratio(metrics.original, metrics.total))")
+                .help("实时按列表、历史按全部匹配记录统计，不含隔离验收。可归属范围排除入站、本地与特殊地址、DNS 和发现服务。全量含 DNS 查询名。原始非空率 \(DomainCounts.ratio(metrics.original, metrics.total))")
                 Divider()
             }
             Table(rows, selection: $selection) {
@@ -170,6 +176,7 @@ struct Dashboard: View {
                 }.width(65)
                 TableColumn("开始") { f in Text(f.start, style: .time).monospacedDigit() }.width(88)
             }
+            .id(model.pageIndex)
             .overlay {
                 if rows.isEmpty { ContentUnavailableView("暂无匹配连接", systemImage: "network") }
             }
@@ -194,6 +201,27 @@ struct Dashboard: View {
                 Text("选择连接可查看签名和路径，或创建规则。").foregroundStyle(.secondary).padding(12)
             }
         }
+    }
+
+    private func liveHeader(_ rows: [Flow]) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("\(rows.count) 条连接").font(.title2.bold()).monospacedDigit()
+                Text(model.online ? "系统过滤扩展 · 每秒更新收发字节" :
+                        model.configured ? "正在等待扩展，未确认拦截状态" : "只读快照 · 每 2 秒刷新，不拦截，暂无字节统计")
+                    .foregroundStyle(.secondary).font(.callout)
+            }
+            Spacer()
+            if model.online && !rows.isEmpty {
+                let known = rows.filter { $0.app.identified }.count
+                Text("已识别 \(known)/\(rows.count)").monospacedDigit().font(.callout)
+                    .help("当前列表中有应用路径或签名标识的连接。仅建连进程不计入。")
+            }
+            TextField("应用、域名、IP 或端口", text: $model.search).textFieldStyle(.roundedBorder).frame(width: 210)
+            if model.online {
+                Toggle("规则与询问", isOn: $model.policy.enabled).toggleStyle(.switch).disabled(!model.rulesReadable || model.testing)
+            }
+        }.padding()
     }
 
     private var settings: some View {

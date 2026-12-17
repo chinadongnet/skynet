@@ -5,6 +5,8 @@ private final class Worker {
     let queue = DispatchQueue(label: "dev.skynet.storage", qos: .utility)
     var observer = Observer()
     var history: History?
+    var dataset: [TrafficEntry]?
+    var asOf = Date()
     func database() throws -> History {
         if let history { return history }
         let dir = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
@@ -19,7 +21,14 @@ private final class Worker {
 
 final class Monitor: ObservableObject {
     @Published var live = [Flow]()
-    @Published var history = [Flow]()
+    @Published var report = TrafficReport()
+    @Published var criteria = TrafficQuery() {
+        didSet { if criteria != oldValue { query() } }
+    }
+    @Published var pageIndex = 0
+    @Published var querying = false
+    @Published var exporting = false
+    var history: [Flow] { report.page(pageIndex) }
     @Published var policy = Policy()
     @Published var configured = false
     @Published var online = false
@@ -31,7 +40,7 @@ final class Monitor: ObservableObject {
     @Published var login = SMAppService.mainApp.status == .enabled
     @Published var pending = [Flow]()
     @Published var selectedPage: Page? = .live
-    @Published var search = "" { didSet { if selectedPage == .history { query() } } }
+    @Published var search = ""
     @Published var draft: Rule?
     let filter = SystemFilter()
     private let worker = Worker()
@@ -216,7 +225,7 @@ final class Monitor: ObservableObject {
             ruleError = ""
         } catch { ruleError = error.localizedDescription }
     }
-    private func flush(refresh: Bool = true) {
+    private func flush() {
         guard !nextStorage.isEmpty else { return }
         let rows = Array(nextStorage.values)
         nextStorage.removeAll()
@@ -224,26 +233,73 @@ final class Monitor: ObservableObject {
             do { try worker.database().record(rows) }
             catch { DispatchQueue.main.async { self.error = error.localizedDescription } }
         }
-        if refresh && selectedPage == .history { query() }
     }
-    func query() {
+    // Hold a stable snapshot across pages, drill-downs and exports. Reads and aggregation
+    // stay on the storage queue. Ignore stale search responses after filter changes.
+    func query(reload: Bool = false) {
         queryVersion += 1
-        let version = queryVersion, term = search
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+        let version = queryVersion, filter = criteria
+        pageIndex = 0
+        querying = true
+        if reload {
+            flush()
+            worker.queue.async { [worker] in worker.dataset = nil }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (reload ? 0 : 0.2)) {
             guard self.queryVersion == version else { return }
-            self.flush(refresh: false)
-            self.worker.queue.async {
+            self.worker.queue.async { [worker = self.worker] in
                 do {
-                    let rows = try self.worker.database().find(term)
-                    DispatchQueue.main.async { if self.queryVersion == version { self.history = rows } }
-                } catch { DispatchQueue.main.async { self.error = error.localizedDescription } }
+                    if worker.dataset == nil {
+                        worker.dataset = try worker.database().find("", limit: 10_000).map(TrafficEntry.init)
+                        worker.asOf = Date()
+                    }
+                    let result = TrafficReport(worker.dataset ?? [], query: filter, now: worker.asOf)
+                    DispatchQueue.main.async {
+                        guard self.queryVersion == version else { return }
+                        self.report = result
+                        self.pageIndex = 0
+                        self.querying = false
+                    }
+                } catch {
+                    DispatchQueue.main.async {
+                        guard self.queryVersion == version else { return }
+                        self.report = TrafficReport()
+                        self.querying = false
+                        self.error = error.localizedDescription
+                    }
+                }
             }
         }
     }
+
+    func releaseReport() {
+        queryVersion += 1
+        querying = false
+        report = TrafficReport()
+        worker.queue.async { [worker] in worker.dataset = nil }
+    }
+
+    func exportReport(to url: URL, summary: Bool) {
+        guard !querying, !exporting, report.total.count > 0 else { return }
+        let snapshot = report
+        exporting = true
+        DispatchQueue.global(qos: .utility).async {
+            do {
+                try snapshot.csv(summary: summary).write(to: url, options: .atomic)
+                DispatchQueue.main.async {
+                    self.exporting = false
+                    self.notice = summary ? "已导出 \(snapshot.groups.count) 个分组" : "已导出 \(snapshot.total.count) 条连接"
+                }
+            } catch {
+                DispatchQueue.main.async { self.exporting = false; self.error = error.localizedDescription }
+            }
+        }
+    }
+
     func clearHistory() {
         nextStorage.removeAll()
-        queryVersion += 1
-        history = []
+        releaseReport()
+        pageIndex = 0
         worker.queue.async {
             do { try self.worker.database().clear() }
             catch { DispatchQueue.main.async { self.error = error.localizedDescription } }
