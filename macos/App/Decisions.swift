@@ -54,7 +54,7 @@ struct PromptView: View {
                     Text("\(model.pending.count) 条待决定").foregroundStyle(.secondary)
                 }
                 Text("\(f.direction)  ·  \(f.transport)  ·  \(f.title)").font(.headline).textSelection(.enabled)
-                Text(f.app.signature).lineLimit(2).textSelection(.enabled)
+                Text(f.app.details).lineLimit(2).help(f.app.details).textSelection(.enabled)
                 Text(f.app.path.isEmpty ? f.endpoint : f.app.path).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
                 if let deadline = f.deadline {
                     TimelineView(.periodic(from: Date(), by: 1)) { context in

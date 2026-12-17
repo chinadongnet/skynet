@@ -91,6 +91,69 @@ check(try db.find("").isEmpty, "history clear")
 let own = Identity.resolve(pid: getpid())
 check(!own.key.isEmpty && !own.path.isEmpty, "verify running test binary")
 check(Identity.resolve(pid: -1).key.isEmpty, "invalid process cannot create persistent identity")
+// The old SQLite JSON has no diagnostics or XPC audit hints.
+let legacy = try JSONDecoder().decode(AppID.self, from: Data(#"{"name":"Example","path":"","signature":"未验证","key":""}"#.utf8))
+check(legacy.pid == nil && legacy.source == nil && legacy.details == "未验证", "legacy app history")
+check(decoded.unresolved == nil, "legacy batch without hints")
+var token = audit_token_t()
+let words = MemoryLayout<audit_token_t>.size / MemoryLayout<integer_t>.size
+var count = mach_msg_type_number_t(words)
+let status = withUnsafeMutablePointer(to: &token) { pointer in
+    pointer.withMemoryRebound(to: integer_t.self, capacity: words) {
+        task_info(mach_task_self_, task_flavor_t(TASK_AUDIT_TOKEN), $0, &count)
+    }
+}
+check(status == KERN_SUCCESS, "current audit token")
+let audit = withUnsafeBytes(of: token) { Data($0) }
+let pathResult = Identity.executable(audit)
+check(try pathResult.get() == own.path, "kernel resolves token to current executable")
+check(Identity.resolve(pid: -1, token: audit).key == own.key, "token takes priority over PID")
+let invalid = Identity.resolve(pid: getpid(), token: Data([0]))
+check(invalid.key.isEmpty && invalid.source == "unknown" && invalid.issue != nil, "no PID fallback for invalid token")
+check(Identity.describe(POSIXError(.ESRCH)) != Identity.describe(POSIXError(.EPERM)), "diagnostic distinction")
+let failed = AppID(name: Identity.unknown, pid: getpid(), source: "unknown", issue: "路径查询失败", relay: "代理进程")
+let cache = IdentityCache()
+check(cache.resolve(audit, now: 0) { failed } == failed, "first miss")
+check(cache.resolve(audit, now: 0.9) { own } == failed, "bound negative lookup rate")
+check(cache.resolve(audit, now: 1) { own } == own, "new flow retries")
+check(cache.resolve(audit, now: 2) { failed } == own, "positive cache")
+check(cache.resolve(Data([1]), now: 2) { failed } == failed, "cache separated by token")
+check(cache.resolve(audit, now: 61) { failed } == failed, "positive cache expires")
+var unassigned = flow
+unassigned.app = failed
+let host = HostAttribution()
+let hints = Batch(flows: [unassigned], lost: 0, enabled: false, snapshot: true, unresolved: [unassigned.id: audit])
+var retry = try JSONDecoder().decode(Batch.self, from: JSONEncoder().encode(hints))
+host.enrich(&retry) { _ in .failure(POSIXError(.EPERM)) }
+check(retry.flows[0].app == failed && retry.unresolved == nil, "no relay promotion or hint retention")
+retry = hints
+host.enrich(&retry)
+let enriched = retry.flows[0]
+check(enriched.app.path == own.path && enriched.app.source == "hostPath", "host retries same token")
+check(enriched.app.key.isEmpty && !Rule(appKey: own.key).matches(enriched), "host path is not a rule identity")
+check(enriched.app.relay == failed.relay && enriched.outcome == unassigned.outcome, "keep relay and outcome")
+check(!String(decoding: try JSONEncoder().encode(enriched), as: UTF8.self).contains(audit.base64EncodedString()), "no token in history")
+var closed = hints
+closed.flows[0].closed = true
+host.enrich(&closed) { _ in .failure(POSIXError(.ESRCH)) }
+check(closed.flows[0].app == enriched.app, "cached attribution survives process exit")
+var trusted = hints
+trusted.flows[0].app = own
+host.enrich(&trusted)
+check(trusted.flows[0].app == own, "host cannot override verified identity")
+try db.record([enriched])
+check(try db.find("代理进程").first?.app == enriched.app, "diagnostics persisted and searchable")
+var processOnly = enriched.app
+processOnly.processOnly = true
+check(!processOnly.identified && enriched.app.identified && !failed.identified, "exclude process-only and relay")
+var wrongToken = hints
+wrongToken.unresolved = [unassigned.id: Data([0])]
+host.enrich(&wrongToken) { _ in fatalError("unexpected lookup") }
+check(wrongToken.flows[0].app == failed, "ignore malformed host hint")
+var wrongID = hints
+wrongID.unresolved = [UUID(): audit]
+host.enrich(&wrongID)
+check(wrongID.flows[0].app == failed, "do not mix up flow IDs")
 print("PASS \(checks) checks")
 if CommandLine.arguments.contains("--live") {
     let sample = ObserverSmoke.run()

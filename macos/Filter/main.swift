@@ -22,17 +22,13 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
     private var changes = [UUID: Flow]()
     private var lost = 0
     private var desynced = false
-    private let identities = NSCache<NSData, IdentityBox>()
-    private class IdentityBox: NSObject {
-        let app: AppID
-        init(_ app: AppID) { self.app = app }
-    }
+    private let identities = IdentityCache()
+    private var unresolved = [UUID: Data]()
     private var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
     private var online: Bool { owner != nil && uptime - lastContact < 3 }
 
     override func startFilter(completionHandler: @escaping (Error?) -> Void) {
         state.sync {
-            identities.countLimit = 1024
             let server = NSXPCListener(machServiceName: Config.service)
             server.setConnectionCodeSigningRequirement(Config.requirement(Config.app))
             server.delegate = self
@@ -83,7 +79,11 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
                 for flow in active.values { changes[flow.id] = flow }
                 desynced = false
             }
-            let batch = Batch(flows: Array(changes.values), lost: lost, enabled: policy.enabled, snapshot: full)
+            var batch = Batch(flows: Array(changes.values), lost: lost, enabled: policy.enabled, snapshot: full)
+            if !unresolved.isEmpty {
+                batch.unresolved = unresolved.filter { changes[$0.key] != nil }
+                unresolved = unresolved.filter { active[$0.key] != nil }
+            }
             changes.removeAll(keepingCapacity: true)
             lost = 0
             return batch
@@ -97,6 +97,7 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
         policy = Policy()
         changes.removeAll()
         active.removeAll()
+        unresolved.removeAll()
         lost = 0
     }
 
@@ -156,11 +157,24 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
             @unknown default: break
             }
         }
-        let app: AppID
-        if let cached = identities.object(forKey: data as NSData) { app = cached.app }
-        else {
-            app = Identity.resolve(pid: audit_token_to_pid(token), token: data)
-            identities.setObject(IdentityBox(app), forKey: data as NSData)
+        var app = identities.resolve(data, now: uptime) {
+            Identity.resolve(pid: audit_token_to_pid(token), token: data)
+        }
+        if flow.sourceAppAuditToken == nil { app.processOnly = true }
+        // DNS and other delegated sockets may have a separate creator.
+        // Never substitute that identity for the originating application.
+        if let creator = flow.sourceProcessAuditToken, creator != data,
+           creator.count == MemoryLayout<audit_token_t>.size {
+            let process = creator.withUnsafeBytes { $0.loadUnaligned(as: audit_token_t.self) }
+            let euid = audit_token_to_euid(process)
+            if euid == uid {
+                let relay = identities.resolve(creator, now: uptime) {
+                    Identity.resolve(pid: audit_token_to_pid(process), token: creator)
+                }
+                app.relay = "\(relay.name) (PID \(audit_token_to_pid(process)))"
+            } else {
+                app.relay = "其他用户或系统服务"
+            }
         }
         var record = Flow(id: flow.identifier, app: app, transport: proto,
                           direction: flow.direction == .inbound ? "入站" : "出站",
@@ -181,6 +195,9 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
             record.closed = outcome.denied
             if !record.closed { active[record.id] = record }
             publish(record)
+            if app.source == "unknown", changes[record.id] != nil || !record.closed {
+                unresolved[record.id] = data
+            }
             return outcome == .ask ? .pause() : verdict(outcome)
         }
     }

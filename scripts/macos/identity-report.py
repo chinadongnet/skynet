@@ -17,8 +17,15 @@ def summary(rows):
             continue
         app = flow["app"]
         stats["flows"] += 1
-        if app["name"].strip() not in ("", "来源未知"):
+        source = app.get("source", "legacy")
+        stats[source] += 1
+        if app.get("processOnly"):
+            stats["processOnly"] += 1
+        elif (app["name"].strip() not in ("", "来源未知")
+              and (app.get("path") or source in ("signingID", "legacy"))):
             stats["named"] += 1
+        if app.get("relay"):
+            stats["delegated"] += 1
         if app["key"]:
             stats["verified"] += 1
     return stats
@@ -41,9 +48,16 @@ def main():
     total = stats["flows"]
     if not total:
         raise SystemExit("No retained extension flows in this interval")
-    print(f"flows={total} unknown={total - stats['named']}")
+    print(f"flows={total} unattributed={total - stats['named']}")
+    print(" ".join(f"{key}={stats[key]}" for key in
+                   ("legacy", "executable", "signingID", "tokenPath", "hostPath",
+                    "unknown", "processOnly", "delegated")))
     for key in ("named", "verified"):
         print(f"{key}={stats[key]}/{total} ({stats[key] / total:.2%})")
+    if stats["legacy"]:
+        print("baseline only: includes legacy flows")
+    else:
+        print("coverage >= 99%:", stats["named"] * 100 >= total * 99)
 
 
 if __name__ == "__main__":
