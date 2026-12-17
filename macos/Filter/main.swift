@@ -23,6 +23,7 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
     private var lost = 0
     private var desynced = false
     private let identities = IdentityCache()
+    private var domains = DomainCache()
     private var unresolved = [UUID: Data]()
     private var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
     private var online: Bool { owner != nil && uptime - lastContact < 3 }
@@ -70,6 +71,7 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
         else { reply(Data()); return }
         let batch = state.sync { () -> Batch in
             if owner != uid || !online { reset() }
+            if req.refresh { domains = DomainCache() }
             owner = uid
             lastContact = uptime
             policy = req.policy
@@ -80,6 +82,7 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
                 desynced = false
             }
             var batch = Batch(flows: Array(changes.values), lost: lost, enabled: policy.enabled, snapshot: full)
+            batch.build = Config.build
             if !unresolved.isEmpty {
                 batch.unresolved = unresolved.filter { changes[$0.key] != nil }
                 unresolved = unresolved.filter { active[$0.key] != nil }
@@ -98,6 +101,7 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
         changes.removeAll()
         active.removeAll()
         unresolved.removeAll()
+        domains = DomainCache()
         lost = 0
     }
 
@@ -120,9 +124,12 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
         changes[flow.id] = flow
     }
 
-    private func verdict(_ result: Outcome) -> NEFilterNewFlowVerdict {
+    private func verdict(_ result: Outcome, flow: Flow) -> NEFilterNewFlowVerdict {
         if result.denied { return .drop() }
-        let allow = NEFilterNewFlowVerdict.allow()
+        let dns = flow.direction == "出站" && flow.transport == "UDP" && flow.port == 53
+            && flow.namedHost != nil && result != .offline && result != .overload
+        let allow = dns ? NEFilterNewFlowVerdict.filterDataVerdict(withFilterInbound: true,
+            peekInboundBytes: 4096, filterOutbound: false, peekOutboundBytes: 0) : .allow()
         allow.shouldReport = true
         allow.statisticsReportFrequency = .medium
         return allow
@@ -135,7 +142,7 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
         flow.closed = result.denied
         active[id] = flow.closed ? nil : flow
         publish(flow)
-        resumeFlow(item.socket, with: verdict(result))
+        resumeFlow(item.socket, with: verdict(result, flow: flow))
     }
 
     override func handleNewFlow(_ flow: NEFilterFlow) -> NEFilterNewFlowVerdict {
@@ -181,6 +188,8 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
                           ip: ip, port: port, domain: domain)
         return state.sync {
             guard online && uid == owner else { return .allow() }
+            record.domainSchema = 1
+            domains.apply(&record, now: uptime)
             let outcome = policy.decide(record, online: true, pendingCount: pending.count)
             if active.count >= 8192 && !outcome.denied {
                 lost += 1
@@ -198,8 +207,30 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
             if app.source == "unknown", changes[record.id] != nil || !record.closed {
                 unresolved[record.id] = data
             }
-            return outcome == .ask ? .pause() : verdict(outcome)
+            return outcome == .ask ? .pause() : verdict(outcome, flow: record)
         }
+    }
+
+    override func handleInboundData(from flow: NEFilterFlow, readBytesStartOffset offset: Int,
+                                    readBytes: Data) -> NEFilterDataVerdict {
+        let allow = NEFilterDataVerdict.allow()
+        allow.shouldReport = true
+        allow.statisticsReportFrequency = .medium
+        guard offset == 0, let record = state.sync(execute: { active[flow.identifier] }),
+              record.port == 53, record.transport == "UDP", record.direction == "出站",
+              let name = record.namedHost else { return allow }
+        let answers = DNSMetadata.answers(readBytes, expected: name)
+        if !answers.isEmpty {
+            state.sync {
+                guard online, active[record.id]?.start == record.start else { return }
+                for answer in answers {
+                    domains.remember(app: record.app, address: answer.address,
+                                     hint: DomainHint(name: name, origin: .dnsAnswer),
+                                     ttl: TimeInterval(answer.ttl), now: uptime)
+                }
+            }
+        }
+        return allow
     }
 
     override func handle(_ report: NEFilterReport) {
@@ -207,6 +238,24 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
               report.event == .flowClosed || report.event == .statistics else { return }
         state.async {
             guard var record = self.active[id] else { return }
+            if let socket = report.flow as? NEFilterSocketFlow {
+                let oldIP = record.ip, oldPort = record.port, oldName = record.domain
+                if record.namedHost == nil, let name = Flow.hostname(socket.remoteHostname) {
+                    record.domain = name
+                }
+                if case let .hostPort(host, port) = socket.remoteFlowEndpoint {
+                    if record.port == 0 { record.port = Int(port.rawValue) }
+                    switch host {
+                    case .ipv4(let address): record.ip = address.debugDescription
+                    case .ipv6(let address): record.ip = String(address.debugDescription.prefix { $0 != "%" })
+                    case .name(let name, _): if record.namedHost == nil { record.domain = name }
+                    @unknown default: break
+                    }
+                }
+                if oldIP != record.ip || oldPort != record.port || oldName != record.domain {
+                    self.domains.apply(&record, now: self.uptime)
+                }
+            }
             record.received = UInt64(report.bytesInboundCount)
             record.sent = UInt64(report.bytesOutboundCount)
             record.closed = report.event == .flowClosed

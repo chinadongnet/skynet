@@ -19,7 +19,9 @@ if signed and (not re.fullmatch(r"[A-Z0-9]{10}", team) or signer in ("", "-")):
     sys.exit("Provide TEAM_ID and a Developer ID Application signing identity.")
 app_id = "dev.skynet.firewall"
 ext_id = app_id + ".filter"
-service = team + "." + app_id + ".ipc"
+group = team + "." + app_id + ".ipc"
+build_number = "3"
+service = group + ".b" + build_number
 
 def run(*args):
     subprocess.run(args, check=True)
@@ -33,7 +35,7 @@ def bundle(path, identifier, executable, extension=False):
     (contents / "MacOS").mkdir(parents=True)
     shutil.copy2(build / executable, contents / "MacOS" / executable)
     info = dict(CFBundleIdentifier=identifier, CFBundleExecutable=executable,
-                CFBundleName=executable, CFBundleVersion="2", CFBundleShortVersionString="0.1.1",
+                CFBundleName=executable, CFBundleVersion=build_number, CFBundleShortVersionString="0.1.2",
                 CFBundleInfoDictionaryVersion="6.0", LSMinimumSystemVersion="15.0",
                 CFBundlePackageType="SYSX" if extension else "APPL", SkynetTeam=team)
     if extension:
@@ -60,7 +62,7 @@ def bundle(path, identifier, executable, extension=False):
         ent = {"com.apple.application-identifier": team + "." + identifier,
                "com.apple.developer.team-identifier": team,
                "com.apple.developer.networking.networkextension": ["content-filter-provider-systemextension"],
-               "com.apple.security.application-groups": [service]}
+               "com.apple.security.application-groups": [group]}
         if not extension:
             ent["com.apple.developer.system-extension.install"] = True
         for key, value in ent.items():

@@ -23,7 +23,7 @@
 	<key>NetworkExtension</key>
 	<dict>
 		<key>NEMachServiceName</key>
-		<string>$(TeamIdentifierPrefix)$(SKYNET_BASE_ID).ipc</string>
+		<string>$(TeamIdentifierPrefix)$(SKYNET_BASE_ID).ipc.b$(CURRENT_PROJECT_VERSION)</string>
 		<key>NEProviderClasses</key>
 		<dict>
 			<key>com.apple.networkextension.filter-data</key>

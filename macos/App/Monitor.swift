@@ -24,6 +24,7 @@ final class Monitor: ObservableObject {
     @Published var configured = false
     @Published var online = false
     @Published var confirmed = false
+    @Published var connectionIssue = ""
     @Published var notice = ""
     @Published var error = ""
     @Published var lost = 0
@@ -56,6 +57,7 @@ final class Monitor: ObservableObject {
                saved.count <= Policy.limit, saved.allSatisfy(\.valid) { policy.rules = saved }
             else { error = "本地规则无法读取，请检查后再开启拦截。" }
         }
+        filter.diagnostic = { [weak self] in self?.connectionIssue = $0 }
         filter.message = { [weak self] in self?.notice = $0 }
         filter.configured = { [weak self] value in
             guard let self else { return }
@@ -70,6 +72,13 @@ final class Monitor: ObservableObject {
         let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in self?.pulse() }
         RunLoop.main.add(t, forMode: .common)
         timer = t
+        pulse()
+    }
+    func reconnect() {
+        guard configured, !online else { return }
+        filter.disconnect()
+        reset()
+        filter.load()
         pulse()
     }
     private func reset() {
