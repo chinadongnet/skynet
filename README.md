@@ -2,7 +2,7 @@
 
 ## macOS · Apple Silicon MVP
 
-[开发文档、签名和验收说明](docs/macos-mvp.md) · macOS 15+，ARM64。只读观察版使用系统 SDK 构建。需要实际拦截时，另行构建并授权签名的 Network Extension。Apple Development 签名版已在真机验证扩展观察和收发统计，拦截与恢复仍待完整验收。
+[开发计划](docs/macos-roadmap.md) · [开发文档、签名和验收说明](docs/macos-mvp.md) · macOS 15+，ARM64。只读观察版使用系统 SDK 构建。需要实际拦截时，另行构建并授权签名的 Network Extension。Apple Development 签名版已在真机验证扩展观察和收发统计，拦截与恢复仍待完整验收。
 
 ```bash
 bash scripts/macos/test.sh
