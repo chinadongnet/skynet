@@ -1,5 +1,8 @@
 import SwiftUI
 
+// Explicitly use the property wrapper on both the macOS 26 and 27 SDKs.
+typealias ViewState<Value> = SwiftUI.State<Value>
+
 @main
 struct Skynet: App {
     @StateObject private var model = Monitor()
@@ -48,8 +51,8 @@ private func bytes(_ n: UInt64?) -> String {
 
 struct Dashboard: View {
     @ObservedObject var model: Monitor
-    @State private var clear = false
-    @State private var selection: UUID?
+    @ViewState private var clear = false
+    @ViewState private var selection: UUID?
     private var flows: [Flow] {
         if model.selectedPage == .history { return model.history }
         return model.search.isEmpty ? model.live : model.live.filter { $0.search.localizedCaseInsensitiveContains(model.search) }

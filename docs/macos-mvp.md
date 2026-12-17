@@ -59,9 +59,40 @@ open macos/.build/local/Skynet.app
 - 客户端每 0.5 秒轮询，超过 3 秒无有效请求则清空会话、放行挂起流。挂起上限 128，活动流跟踪上限 8,192。过载可能放行并丢失部分记录。增量队列满时记录丢失数并触发全量同步。系统返回的收发字节是按流累计值，不累加多次统计报告。只读模式和没有报告的流显示「—」。
 - 规则存储在应用的 UserDefaults 中。连接元数据保存在当前用户的 `~/Library/Application Support/Skynet/connections.sqlite`。采用用户专用目录，数据库本身未额外加密，最多保留 10,000 条。清空历史不影响规则和活动连接，后续统计报告会继续写入。请勿把数据库、签名文件或证书提交到 Git。
 
-## 构建可拦截版本
+## Apple Development 真机调试
 
-当前打包脚本仅面向 Developer ID 直接分发路径。需要同一团队的 Developer ID Application 签名身份、宿主和扩展各自的描述文件。可用 `security find-identity -v -p codesigning` 查看当前环境可用的身份。私钥保留在钥匙串中。
+开发签名由 `macos/Skynet.xcodeproj` 的两个目标完成。Skynet 依赖 SkynetFilter，将扩展嵌入 `Contents/Library/SystemExtensions`。开发版使用 `content-filter-provider`，Developer ID 分发版使用 `content-filter-provider-systemextension`。两种签名方式使用不同的描述文件。
+
+### 在 Xcode 中构建
+
+1. 在 [Apple Developer 会员资格详细信息](https://developer.apple.com/account/) 中确认参与开发的团队 ID 和有效期。打开 Xcode → Settings → Apple Accounts，选择注册会员的账号。个人付费账户通常显示 Individual。若有多个账户，以会员详情中的 Team ID 为准。
+2. 在仓库根目录执行以下命令，用实际的 10 位 Team ID 替换示例。第一条构建命令只检查双目标 ARM64 编译和嵌入结构。第二条为本机生成自动选择团队的工程，输出在已忽略的目录中，不会把团队 ID 写入共享工程。
+
+```bash
+export TEAM_ID=ABCDEFGHIJ
+bash scripts/macos/build.sh check
+open "$(bash scripts/macos/build.sh project)"
+```
+
+3. 在 Xcode 选择 Skynet 和 My Mac，按 ⌘B 构建。两个目标都应使用同一个付费团队和自动签名。自动签名可能在开发者账户内注册 App ID、创建或更新描述文件。需要先完成登录或设备登记时，按 Xcode 提示操作。用 Product → Show Build Folder in Finder 定位 Debug 下的 Skynet.app。
+4. 若默认标识已被占用，在前面的命令之前设置 `export SKYNET_BASE_ID=net.example.skynet`，将示例改为团队可用的唯一标识。重新生成本机工程，扩展 ID、应用组和 Mach 服务名会随之更新。生成的工程链接原始源码，重新生成会重置临时工程的设置。
+
+### 命令行签名与校验
+
+安装完整 Xcode 后可以直接构建。脚本默认使用 `/Applications/Xcode.app`，通过 `DEVELOPER_DIR` 可切换版本。使用已有描述文件时运行第一行，允许 Xcode 连接 Apple 更新签名资源时运行第二行。
+
+```bash
+bash scripts/macos/build.sh development
+bash scripts/macos/build.sh development --provision
+```
+
+开发签名包生成于 `macos/.build/Development/Build/Products/Debug/Skynet.app`。构建成功后自动检查二进制架构、扩展位置、签名团队、描述文件是否嵌入、签入的权限和 Mach 服务名。若命令行报告 `No Accounts` 或 `missing Xcode-Username`，请先通过已登录的 Xcode 界面构建。此错误无法单独证明会员失效。iOS 描述文件不能用于 macOS 过滤扩展。
+
+构建和检查都不会自动安装扩展。开发包应在测试 Mac 上验收。把签名包放到「应用程序」目录，避免覆盖现有版本。首次启用时按 macOS 提示批准，确认进入「扩展观察」后再按下方清单验证实际拦截。
+
+## Developer ID 分发构建
+
+以下步骤仅用于 Developer ID 直接分发。需要同一团队的 Developer ID Application 签名身份、宿主和扩展各自的描述文件。可用 `security find-identity -v -p codesigning` 查看当前环境可用的身份。私钥保留在钥匙串中。
 
 | 项目 | 配置 |
 | --- | --- |
@@ -107,8 +138,9 @@ spctl --assess --type execute --verbose Skynet.app
 | 规则、IPv4/IPv6、通配符、超时、消息编解码、解析、历史、当前进程身份 | 45 项检查通过 |
 | NSXPCListener 匿名回环 | Request 数据往返通过，未验证系统 Mach 服务注册 |
 | `bash scripts/macos/test.sh --live` | 实测一次采集 67 条连接。当前执行环境未能验证这些连接的应用签名，测试二进制自身身份校验通过。具体记录数会变化，该测试需要至少一条可见连接 |
+| Xcode 开发工程 | 默认与自定义标识均通过未签名构建和嵌入检查。开发签名和系统授权须单独验收 |
 | 本地包 | 临时签名和包结构校验通过，未进行完整图形界面操作验收 |
-| Developer ID、系统扩展加载及真机拦截 | 未验证，当前环境未检测到有效签名身份 |
+| Developer ID、系统扩展加载及真机拦截 | 未验证。检测到 Apple Development 身份，仍需 Developer ID 才能走直接分发路径 |
 
 签名后按以下顺序验收，每次测试先记下原有网络设置。只使用自有应用和获授权的测试端点。
 

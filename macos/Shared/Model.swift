@@ -144,10 +144,10 @@ struct Batch: Codable {
     func exchange(_ data: Data, reply: @escaping (Data) -> Void)
 }
 enum Config {
-    static let app = "dev.skynet.firewall"
+    static let app = Bundle.main.infoDictionary?["SkynetBaseID"] as? String ?? "dev.skynet.firewall"
     static let ext = app + ".filter"
     static var team: String { Bundle.main.infoDictionary?["SkynetTeam"] as? String ?? "" }
-    static var service: String { "\(team).dev.skynet.firewall.ipc" }
+    static var service: String { "\(team).\(app).ipc" }
     static func requirement(_ id: String) -> String {
         "anchor apple generic and identifier \"\(id)\" and certificate leaf[subject.OU] = \"\(team)\""
     }

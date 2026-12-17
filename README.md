@@ -10,6 +10,8 @@ bash scripts/macos/build.sh
 open macos/.build/local/Skynet.app
 ```
 
+开发签名请参阅 [Apple Development 真机调试](docs/macos-mvp.md#apple-development-真机调试)。可通过 `bash scripts/macos/build.sh check` 检查主程序与系统扩展的 ARM64 构建和嵌入结构。
+
 ## Windows
 
 Windows 内核级应用防火墙，自用版本（测试签名驱动）。

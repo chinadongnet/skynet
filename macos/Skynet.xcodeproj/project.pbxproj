@@ -1,0 +1,561 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 46;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		06160B7DD3AFBB302948DC95 /* SystemFilter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 93D7323EF687EE288EC415AA /* SystemFilter.swift */; };
+		175ECC896CC1E3D2B7AF1AB6 /* Model.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDE10BB0A0ED48057C9CD2B2 /* Model.swift */; };
+		1E8DC47E1A0CEC5E556D64DE /* Cocoa.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D686B7775BA863479814B198 /* Cocoa.framework */; };
+		315265D342607D1EDC4A9798 /* dev.skynet.firewall.filter.systemextension in Embed System Extensions */ = {isa = PBXBuildFile; fileRef = DEC8B660CFF626FE0D10886A /* dev.skynet.firewall.filter.systemextension */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		41029136CF90D9612FE8B964 /* History.swift in Sources */ = {isa = PBXBuildFile; fileRef = EEBE0A12789EBC57ED979649 /* History.swift */; };
+		4687461C2FA486A94EE99AAA /* Skynet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A90FCB28D138BC922580F9EA /* Skynet.swift */; };
+		5812E6EB90AB4C66AF2FC400 /* Cocoa.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D686B7775BA863479814B198 /* Cocoa.framework */; };
+		8FE7A8101B6BF1F5841EFEE7 /* Decisions.swift in Sources */ = {isa = PBXBuildFile; fileRef = B188C6AD1D3A89722137A6C1 /* Decisions.swift */; };
+		9AF55B73FFB71D2A593C77EE /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0676DEAC2D7ABF4DF8301DC2 /* main.swift */; };
+		A778D82AB2A9B39103462AE7 /* Identity.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB552AE93B6DC2F0BD3EBAEA /* Identity.swift */; };
+		B38C7F567BD7F06FE731F518 /* Model.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDE10BB0A0ED48057C9CD2B2 /* Model.swift */; };
+		B5BE63153DE78D24186422B8 /* Observer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8288117A22995FAADADFFA1B /* Observer.swift */; };
+		B675FF16332C127280271C18 /* Identity.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB552AE93B6DC2F0BD3EBAEA /* Identity.swift */; };
+		F04EBF84709812C14DE131C7 /* Monitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = E619B0D683F83F46151DB992 /* Monitor.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		3BA71A2A2C8691C3C75E79FD /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A0A1F7EC9C61A3458B083E3C /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = C298000B1855841F2E14989A;
+			remoteInfo = SkynetFilter;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		FC2F317BC4DDD42BA9A7E2F5 /* Embed System Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "$(SYSTEM_EXTENSIONS_FOLDER_PATH)";
+			dstSubfolderSpec = 16;
+			files = (
+				315265D342607D1EDC4A9798 /* dev.skynet.firewall.filter.systemextension in Embed System Extensions */,
+			);
+			name = "Embed System Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		0676DEAC2D7ABF4DF8301DC2 /* main.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
+		1D9EDBE5AAE59BB82460B3F6 /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		2DEF749C9D103E874825C44E /* SkynetFilter.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; path = SkynetFilter.entitlements; sourceTree = "<group>"; };
+		6938D2CFE75B1B9C7A597987 /* Skynet.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Skynet.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		76B3EC191D2E29DD11905C1F /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		8288117A22995FAADADFFA1B /* Observer.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Observer.swift; sourceTree = "<group>"; };
+		8EE92853A93526B2A85974CE /* Audit.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; path = Audit.h; sourceTree = "<group>"; };
+		93D7323EF687EE288EC415AA /* SystemFilter.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SystemFilter.swift; sourceTree = "<group>"; };
+		A90FCB28D138BC922580F9EA /* Skynet.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Skynet.swift; sourceTree = "<group>"; };
+		AB552AE93B6DC2F0BD3EBAEA /* Identity.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Identity.swift; sourceTree = "<group>"; };
+		B188C6AD1D3A89722137A6C1 /* Decisions.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Decisions.swift; sourceTree = "<group>"; };
+		BDE10BB0A0ED48057C9CD2B2 /* Model.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Model.swift; sourceTree = "<group>"; };
+		C0647CF75FACB3C4BEC73E56 /* Skynet.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; path = Skynet.entitlements; sourceTree = "<group>"; };
+		D686B7775BA863479814B198 /* Cocoa.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Cocoa.framework; path = Platforms/MacOSX.platform/Developer/SDKs/MacOSX15.0.sdk/System/Library/Frameworks/Cocoa.framework; sourceTree = DEVELOPER_DIR; };
+		DEC8B660CFF626FE0D10886A /* dev.skynet.firewall.filter.systemextension */ = {isa = PBXFileReference; explicitFileType = "wrapper.system-extension"; includeInIndex = 0; path = "$(SKYNET_BASE_ID).filter.systemextension"; sourceTree = BUILT_PRODUCTS_DIR; };
+		E619B0D683F83F46151DB992 /* Monitor.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Monitor.swift; sourceTree = "<group>"; };
+		EEBE0A12789EBC57ED979649 /* History.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = History.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		86596D60B7F3EAD5B31D9688 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				1E8DC47E1A0CEC5E556D64DE /* Cocoa.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E42090BF43EF78398E284203 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5812E6EB90AB4C66AF2FC400 /* Cocoa.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		11C359FDC2B21D6F08D93361 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				AB552AE93B6DC2F0BD3EBAEA /* Identity.swift */,
+				BDE10BB0A0ED48057C9CD2B2 /* Model.swift */,
+			);
+			name = Shared;
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		23DFEA4F5966AFA1A46639D3 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				6938D2CFE75B1B9C7A597987 /* Skynet.app */,
+				DEC8B660CFF626FE0D10886A /* dev.skynet.firewall.filter.systemextension */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		3ACC19EEB3302A0862A7618F /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				B0790ABF7F81AC398D3664E8 /* OS X */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		891DE5F81A5C6AB83174F7C5 = {
+			isa = PBXGroup;
+			children = (
+				23DFEA4F5966AFA1A46639D3 /* Products */,
+				3ACC19EEB3302A0862A7618F /* Frameworks */,
+				B8F2F334FF3F00A5098B4257 /* App */,
+				11C359FDC2B21D6F08D93361 /* Shared */,
+				A82825D4591AD4D8D2E3D941 /* Filter */,
+			);
+			sourceTree = "<group>";
+		};
+		A82825D4591AD4D8D2E3D941 /* Filter */ = {
+			isa = PBXGroup;
+			children = (
+				8EE92853A93526B2A85974CE /* Audit.h */,
+				1D9EDBE5AAE59BB82460B3F6 /* Info.plist */,
+				2DEF749C9D103E874825C44E /* SkynetFilter.entitlements */,
+				0676DEAC2D7ABF4DF8301DC2 /* main.swift */,
+			);
+			name = Filter;
+			path = Filter;
+			sourceTree = "<group>";
+		};
+		B0790ABF7F81AC398D3664E8 /* OS X */ = {
+			isa = PBXGroup;
+			children = (
+				D686B7775BA863479814B198 /* Cocoa.framework */,
+			);
+			name = "OS X";
+			sourceTree = "<group>";
+		};
+		B8F2F334FF3F00A5098B4257 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				B188C6AD1D3A89722137A6C1 /* Decisions.swift */,
+				EEBE0A12789EBC57ED979649 /* History.swift */,
+				76B3EC191D2E29DD11905C1F /* Info.plist */,
+				E619B0D683F83F46151DB992 /* Monitor.swift */,
+				8288117A22995FAADADFFA1B /* Observer.swift */,
+				C0647CF75FACB3C4BEC73E56 /* Skynet.entitlements */,
+				A90FCB28D138BC922580F9EA /* Skynet.swift */,
+				93D7323EF687EE288EC415AA /* SystemFilter.swift */,
+			);
+			name = App;
+			path = App;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		C298000B1855841F2E14989A /* SkynetFilter */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = BED9D19ACD78FC9C453F409E /* Build configuration list for PBXNativeTarget "SkynetFilter" */;
+			buildPhases = (
+				64EBF109DF74B0578C1F0492 /* Sources */,
+				86596D60B7F3EAD5B31D9688 /* Frameworks */,
+				61F2011CB038F3276B887746 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = SkynetFilter;
+			productName = SkynetFilter;
+			productReference = DEC8B660CFF626FE0D10886A /* dev.skynet.firewall.filter.systemextension */;
+			productType = "com.apple.product-type.system-extension";
+		};
+		CFA28CB413F82C1F37DEC6BE /* Skynet */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F02AE3D3603A77F5A449BCB8 /* Build configuration list for PBXNativeTarget "Skynet" */;
+			buildPhases = (
+				AED606D6100794D46971893F /* Sources */,
+				E42090BF43EF78398E284203 /* Frameworks */,
+				3F1481B56F6E4623BFEA0D8D /* Resources */,
+				FC2F317BC4DDD42BA9A7E2F5 /* Embed System Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				445924D3C9806D2C4F8D446D /* PBXTargetDependency */,
+			);
+			name = Skynet;
+			productName = Skynet;
+			productReference = 6938D2CFE75B1B9C7A597987 /* Skynet.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		A0A1F7EC9C61A3458B083E3C /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					C298000B1855841F2E14989A = {
+						ProvisioningStyle = Automatic;
+						SystemCapabilities = {
+							com.apple.ApplicationGroups.Mac = {
+								enabled = 1;
+							};
+							com.apple.NetworkExtensions = {
+								enabled = 1;
+							};
+						};
+					};
+					CFA28CB413F82C1F37DEC6BE = {
+						ProvisioningStyle = Automatic;
+						SystemCapabilities = {
+							com.apple.ApplicationGroups.Mac = {
+								enabled = 1;
+							};
+							com.apple.NetworkExtensions = {
+								enabled = 1;
+							};
+							com.apple.SystemExtension = {
+								enabled = 1;
+							};
+						};
+					};
+				};
+			};
+			buildConfigurationList = 867D73D9B4EF47D6DCE7DBDE /* Build configuration list for PBXProject "Skynet" */;
+			compatibilityVersion = "Xcode 3.2";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 891DE5F81A5C6AB83174F7C5;
+			minimizedProjectReferenceProxies = 0;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 23DFEA4F5966AFA1A46639D3 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				CFA28CB413F82C1F37DEC6BE /* Skynet */,
+				C298000B1855841F2E14989A /* SkynetFilter */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		3F1481B56F6E4623BFEA0D8D /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		61F2011CB038F3276B887746 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		64EBF109DF74B0578C1F0492 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B675FF16332C127280271C18 /* Identity.swift in Sources */,
+				175ECC896CC1E3D2B7AF1AB6 /* Model.swift in Sources */,
+				9AF55B73FFB71D2A593C77EE /* main.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AED606D6100794D46971893F /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				8FE7A8101B6BF1F5841EFEE7 /* Decisions.swift in Sources */,
+				41029136CF90D9612FE8B964 /* History.swift in Sources */,
+				F04EBF84709812C14DE131C7 /* Monitor.swift in Sources */,
+				B5BE63153DE78D24186422B8 /* Observer.swift in Sources */,
+				4687461C2FA486A94EE99AAA /* Skynet.swift in Sources */,
+				06160B7DD3AFBB302948DC95 /* SystemFilter.swift in Sources */,
+				A778D82AB2A9B39103462AE7 /* Identity.swift in Sources */,
+				B38C7F567BD7F06FE731F518 /* Model.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		445924D3C9806D2C4F8D446D /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = SkynetFilter;
+			target = C298000B1855841F2E14989A /* SkynetFilter */;
+			targetProxy = 3BA71A2A2C8691C3C75E79FD /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		0E24F7507BAC0812062DFC2F /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = App/Skynet.entitlements;
+				COMBINE_HIDPI_IMAGES = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = App/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(SKYNET_BASE_ID)";
+				PRODUCT_NAME = Skynet;
+			};
+			name = Debug;
+		};
+		4341330D2BC344F6B5979594 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = Filter/SkynetFilter.entitlements;
+				COMBINE_HIDPI_IMAGES = YES;
+				ENABLE_APP_SANDBOX = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Filter/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lbsm",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(SKYNET_BASE_ID).filter";
+				PRODUCT_MODULE_NAME = SkynetFilter;
+				PRODUCT_NAME = "$(PRODUCT_BUNDLE_IDENTIFIER)";
+				SKIP_INSTALL = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = Filter/Audit.h;
+			};
+			name = Debug;
+		};
+		50EDEABB7A27BA0ACBDB6A28 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = Filter/SkynetFilter.entitlements;
+				COMBINE_HIDPI_IMAGES = YES;
+				ENABLE_APP_SANDBOX = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Filter/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lbsm",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(SKYNET_BASE_ID).filter";
+				PRODUCT_MODULE_NAME = SkynetFilter;
+				PRODUCT_NAME = "$(PRODUCT_BUNDLE_IDENTIFIER)";
+				SKIP_INSTALL = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = Filter/Audit.h;
+			};
+			name = Release;
+		};
+		ACF34311B13116144472EA64 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = App/Skynet.entitlements;
+				COMBINE_HIDPI_IMAGES = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = App/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(SKYNET_BASE_ID)";
+				PRODUCT_NAME = Skynet;
+			};
+			name = Release;
+		};
+		ADBA673A28F9E3299CE530B5 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MARKETING_VERSION = 0.1.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SKYNET_BASE_ID = dev.skynet.firewall;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		BCFC639C669FB0DC80492895 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MARKETING_VERSION = 0.1.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SKYNET_BASE_ID = dev.skynet.firewall;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		867D73D9B4EF47D6DCE7DBDE /* Build configuration list for PBXProject "Skynet" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				BCFC639C669FB0DC80492895 /* Debug */,
+				ADBA673A28F9E3299CE530B5 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		BED9D19ACD78FC9C453F409E /* Build configuration list for PBXNativeTarget "SkynetFilter" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				50EDEABB7A27BA0ACBDB6A28 /* Release */,
+				4341330D2BC344F6B5979594 /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		F02AE3D3603A77F5A449BCB8 /* Build configuration list for PBXNativeTarget "Skynet" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				ACF34311B13116144472EA64 /* Release */,
+				0E24F7507BAC0812062DFC2F /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = A0A1F7EC9C61A3458B083E3C /* Project object */;
+}

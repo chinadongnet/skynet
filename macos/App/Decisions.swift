@@ -1,11 +1,11 @@
 import SwiftUI
 
 struct RuleEditor: View {
-    @State var rule: Rule
+    @ViewState var rule: Rule
     @ObservedObject var model: Monitor
     @Environment(\.dismiss) private var dismiss
-    @State private var port = ""
-    @State private var useIdentity = true
+    @ViewState private var port = ""
+    @ViewState private var useIdentity = true
     private var result: Rule {
         var r = rule
         if !useIdentity { r.appKey = ""; r.appName = "" }

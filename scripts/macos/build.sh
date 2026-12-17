@@ -1,6 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+case "${1:-}" in
+    development|check|project) exec bash scripts/macos/development.sh "$@" ;;
+esac
 out=macos/.build
 mkdir -p "$out/cache"
 flags=(-swift-version 5 -target arm64-apple-macos15.0 -module-cache-path "$out/cache")
