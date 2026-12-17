@@ -15,7 +15,12 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
     private var listener: NSXPCListener?
     private var clock: DispatchSourceTimer?
     private var policy = Policy()
-    private var lastContact: TimeInterval = -100
+    private var lastContact = ContinuousClock.now
+    private var fallback: OfflineRules?
+    private var consoleUser: uid_t? {
+        var uid: uid_t = 0
+        return SCDynamicStoreCopyConsoleUser(nil, &uid, nil) == nil ? nil : uid
+    }
     private var owner: uid_t?
     private var pending = [UUID: Pending]()
     private var active = [UUID: Flow]()
@@ -26,7 +31,7 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
     private var domains = DomainCache()
     private var unresolved = [UUID: Data]()
     private var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
-    private var online: Bool { owner != nil && uptime - lastContact < 3 }
+    private var online: Bool { owner != nil && lastContact.duration(to: .now) < .seconds(3) }
 
     override func startFilter(completionHandler: @escaping (Error?) -> Void) {
         state.sync {
@@ -67,14 +72,16 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
               SCDynamicStoreCopyConsoleUser(nil, &uid, nil) != nil,
               uid == client.effectiveUserIdentifier, data.count <= 2_000_000,
               let req = try? JSONDecoder().decode(Request.self, from: data),
-              req.policy.rules.count <= Policy.limit, req.policy.rules.allSatisfy(\.valid)
+              req.decisions.count <= 128, (try? RuleArchive.validate(req.policy.rules)) != nil
         else { reply(Data()); return }
-        let batch = state.sync { () -> Batch in
+        let batch = state.sync { () -> Batch? in
+            guard req.acceptable(continuing: owner == uid && online) else { return nil }
             if owner != uid || !online { reset() }
             if req.refresh { domains = DomainCache() }
             owner = uid
-            lastContact = uptime
+            lastContact = .now
             policy = req.policy
+            fallback = OfflineRules(policy: policy, owner: uid, now: lastContact)
             sweep(answers: req.decisions)
             let full = req.refresh || desynced
             if full {
@@ -91,10 +98,13 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
             lost = 0
             return batch
         }
+        guard let batch else { reply(Data()); return }
         reply((try? JSONEncoder().encode(batch)) ?? Data())
     }
 
-    private func reset() {
+    private func reset(preserveOfflineRules: Bool = false) {
+        if !preserveOfflineRules { fallback = nil }
+        desynced = false
         for id in Array(pending.keys) { finish(id, .offline) }
         owner = nil
         policy = Policy()
@@ -106,7 +116,14 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
     }
 
     private func sweep(answers: [UUID: Bool] = [:]) {
-        if !online { if owner != nil { reset() }; return }
+        if let fallback, ContinuousClock.now >= fallback.expires || consoleUser != fallback.owner {
+            reset()
+            return
+        }
+        if !online {
+            if owner != nil { reset(preserveOfflineRules: true) }
+            return
+        }
         for id in Array(pending.keys) {
             guard let item = pending[id], let flow = active[id] else { continue }
             if let action = policy.resolution(flow, expired: uptime >= item.expiry, answer: answers[id]) {
@@ -151,7 +168,7 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
               data.count == MemoryLayout<audit_token_t>.size else { return .allow() }
         let token = data.withUnsafeBytes { $0.loadUnaligned(as: audit_token_t.self) }
         let uid = audit_token_to_euid(token)
-        guard state.sync(execute: { online && owner == uid }) else { return .allow() }
+        guard state.sync(execute: { online ? owner == uid : fallback?.owner == uid }) else { return .allow() }
         let proto = socket.socketProtocol == IPPROTO_TCP ? "TCP" : socket.socketProtocol == IPPROTO_UDP ? "UDP" : ""
         guard !proto.isEmpty else { return .allow() }
         var ip = "", port = 0, domain = socket.remoteHostname ?? ""
@@ -187,7 +204,13 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
                           direction: flow.direction == .inbound ? "入站" : "出站",
                           ip: ip, port: port, domain: domain)
         return state.sync {
-            guard online && uid == owner else { return .allow() }
+            if !online {
+                guard let fallback, fallback.denies(record, uid: uid, console: consoleUser, now: .now) else {
+                    return .allow()
+                }
+                return .drop()
+            }
+            guard uid == owner else { return .allow() }
             record.domainSchema = 1
             domains.apply(&record, now: uptime)
             let outcome = policy.decide(record, online: true, pendingCount: pending.count)

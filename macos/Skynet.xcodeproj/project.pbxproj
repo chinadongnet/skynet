@@ -10,6 +10,7 @@
 		06160B7DD3AFBB302948DC95 /* SystemFilter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 93D7323EF687EE288EC415AA /* SystemFilter.swift */; };
 		175ECC896CC1E3D2B7AF1AB6 /* Model.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDE10BB0A0ED48057C9CD2B2 /* Model.swift */; };
 		175ECC896CC1E3D2B7AF1AC1 /* Recovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDE10BB0A0ED48057C9CD2C1 /* Recovery.swift */; };
+		175ECC896CC1E3D2B7AF1AC2 /* Rules.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDE10BB0A0ED48057C9CD2C2 /* Rules.swift */; };
 		175ECC896CC1E3D2B7AF1AC0 /* Domains.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDE10BB0A0ED48057C9CD2C0 /* Domains.swift */; };
 		1E8DC47E1A0CEC5E556D64DE /* Cocoa.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D686B7775BA863479814B198 /* Cocoa.framework */; };
 		315265D342607D1EDC4A9798 /* dev.skynet.firewall.filter.systemextension in Embed System Extensions */ = {isa = PBXBuildFile; fileRef = DEC8B660CFF626FE0D10886A /* dev.skynet.firewall.filter.systemextension */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -17,10 +18,12 @@
 		4687461C2FA486A94EE99AAA /* Skynet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A90FCB28D138BC922580F9EA /* Skynet.swift */; };
 		5812E6EB90AB4C66AF2FC400 /* Cocoa.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D686B7775BA863479814B198 /* Cocoa.framework */; };
 		8FE7A8101B6BF1F5841EFEE7 /* Decisions.swift in Sources */ = {isa = PBXBuildFile; fileRef = B188C6AD1D3A89722137A6C1 /* Decisions.swift */; };
+		8FE7A8101B6BF1F5841EFEE8 /* RulesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B188C6AD1D3A89722137A6C2 /* RulesView.swift */; };
 		9AF55B73FFB71D2A593C77EE /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0676DEAC2D7ABF4DF8301DC2 /* main.swift */; };
 		A778D82AB2A9B39103462AE7 /* Identity.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB552AE93B6DC2F0BD3EBAEA /* Identity.swift */; };
 		B38C7F567BD7F06FE731F518 /* Model.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDE10BB0A0ED48057C9CD2B2 /* Model.swift */; };
 		B38C7F567BD7F06FE731F521 /* Recovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDE10BB0A0ED48057C9CD2C1 /* Recovery.swift */; };
+		B38C7F567BD7F06FE731F522 /* Rules.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDE10BB0A0ED48057C9CD2C2 /* Rules.swift */; };
 		B38C7F567BD7F06FE731F520 /* Domains.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDE10BB0A0ED48057C9CD2C0 /* Domains.swift */; };
 		B5BE63153DE78D24186422B8 /* Observer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8288117A22995FAADADFFA1B /* Observer.swift */; };
 		B675FF16332C127280271C18 /* Identity.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB552AE93B6DC2F0BD3EBAEA /* Identity.swift */; };
@@ -63,8 +66,10 @@
 		A90FCB28D138BC922580F9EA /* Skynet.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Skynet.swift; sourceTree = "<group>"; };
 		AB552AE93B6DC2F0BD3EBAEA /* Identity.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Identity.swift; sourceTree = "<group>"; };
 		B188C6AD1D3A89722137A6C1 /* Decisions.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Decisions.swift; sourceTree = "<group>"; };
+		B188C6AD1D3A89722137A6C2 /* RulesView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = RulesView.swift; sourceTree = "<group>"; };
 		BDE10BB0A0ED48057C9CD2B2 /* Model.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Model.swift; sourceTree = "<group>"; };
 		BDE10BB0A0ED48057C9CD2C1 /* Recovery.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Recovery.swift; sourceTree = "<group>"; };
+		BDE10BB0A0ED48057C9CD2C2 /* Rules.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Rules.swift; sourceTree = "<group>"; };
 		BDE10BB0A0ED48057C9CD2C0 /* Domains.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Domains.swift; sourceTree = "<group>"; };
 		C0647CF75FACB3C4BEC73E56 /* Skynet.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; path = Skynet.entitlements; sourceTree = "<group>"; };
 		D686B7775BA863479814B198 /* Cocoa.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Cocoa.framework; path = Platforms/MacOSX.platform/Developer/SDKs/MacOSX15.0.sdk/System/Library/Frameworks/Cocoa.framework; sourceTree = DEVELOPER_DIR; };
@@ -99,6 +104,7 @@
 				AB552AE93B6DC2F0BD3EBAEA /* Identity.swift */,
 				BDE10BB0A0ED48057C9CD2B2 /* Model.swift */,
 				BDE10BB0A0ED48057C9CD2C1 /* Recovery.swift */,
+				BDE10BB0A0ED48057C9CD2C2 /* Rules.swift */,
 				BDE10BB0A0ED48057C9CD2C0 /* Domains.swift */,
 			);
 			name = Shared;
@@ -157,6 +163,7 @@
 			isa = PBXGroup;
 			children = (
 				B188C6AD1D3A89722137A6C1 /* Decisions.swift */,
+				B188C6AD1D3A89722137A6C2 /* RulesView.swift */,
 				EEBE0A12789EBC57ED979649 /* History.swift */,
 				76B3EC191D2E29DD11905C1F /* Info.plist */,
 				E619B0D683F83F46151DB992 /* Monitor.swift */,
@@ -290,6 +297,7 @@
 				B675FF16332C127280271C18 /* Identity.swift in Sources */,
 				175ECC896CC1E3D2B7AF1AB6 /* Model.swift in Sources */,
 				175ECC896CC1E3D2B7AF1AC1 /* Recovery.swift in Sources */,
+				175ECC896CC1E3D2B7AF1AC2 /* Rules.swift in Sources */,
 				175ECC896CC1E3D2B7AF1AC0 /* Domains.swift in Sources */,
 				9AF55B73FFB71D2A593C77EE /* main.swift in Sources */,
 			);
@@ -300,6 +308,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				8FE7A8101B6BF1F5841EFEE7 /* Decisions.swift in Sources */,
+				8FE7A8101B6BF1F5841EFEE8 /* RulesView.swift in Sources */,
 				41029136CF90D9612FE8B964 /* History.swift in Sources */,
 				F04EBF84709812C14DE131C7 /* Monitor.swift in Sources */,
 				B5BE63153DE78D24186422B8 /* Observer.swift in Sources */,
@@ -308,6 +317,7 @@
 				A778D82AB2A9B39103462AE7 /* Identity.swift in Sources */,
 				B38C7F567BD7F06FE731F518 /* Model.swift in Sources */,
 				B38C7F567BD7F06FE731F521 /* Recovery.swift in Sources */,
+				B38C7F567BD7F06FE731F522 /* Rules.swift in Sources */,
 				B38C7F567BD7F06FE731F520 /* Domains.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -441,7 +451,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_NS_ASSERTIONS = NO;
@@ -455,7 +465,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
-				MARKETING_VERSION = 0.1.2;
+				MARKETING_VERSION = 0.1.3;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -504,7 +514,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -524,7 +534,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
-				MARKETING_VERSION = 0.1.2;
+				MARKETING_VERSION = 0.1.3;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;

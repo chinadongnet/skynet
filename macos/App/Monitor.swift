@@ -44,7 +44,11 @@ final class Monitor: ObservableObject {
     private var tick = 0
     private var generation = 0
     private var nextStorage: [UUID: Flow] = [:]
-    private let rulesKey = "skynet.rules.v1"
+    private let ruleStore = RuleStore(directory: URL.applicationSupportDirectory.appendingPathComponent("Skynet"),
+                                      defaults: .standard)
+    @Published var ruleError = ""
+    @Published var importPreview: RulePreview?
+    @Published var rulesReadable = true
     var status: String {
         if !configured { return "本地观察" }
         if !online { return "扩展未连接" }
@@ -52,10 +56,10 @@ final class Monitor: ObservableObject {
     }
 
     init() {
-        if let data = UserDefaults.standard.data(forKey: rulesKey) {
-            if let saved = try? JSONDecoder().decode([Rule].self, from: data),
-               saved.count <= Policy.limit, saved.allSatisfy(\.valid) { policy.rules = saved }
-            else { error = "本地规则无法读取，请检查后再开启拦截。" }
+        do { policy = try ruleStore.load() }
+        catch {
+            rulesReadable = false
+            self.error = "本地规则无法读取。请从有效的备份恢复，原数据尚未覆盖。"
         }
         filter.diagnostic = { [weak self] in self?.connectionIssue = $0 }
         filter.message = { [weak self] in self?.notice = $0 }
@@ -151,25 +155,44 @@ final class Monitor: ObservableObject {
     }
     func answer(_ flow: Flow, allow: Bool, remember: Bool) {
         guard flow.outcome == .ask, let deadline = flow.deadline, deadline > Date() else { return }
-        if remember && !flow.app.key.isEmpty {
-            insert(Rule(appKey: flow.app.key, appName: flow.app.name, allow: allow))
+        guard online, policy.enabled, pending.contains(where: { $0.id == flow.id }) else { return }
+        if remember {
+            guard !flow.app.key.isEmpty else { return }
+            guard change(.insert(Rule(appKey: flow.app.key, appName: flow.app.name, allow: allow))) else {
+                return
+            }
         }
         answers[flow.id] = allow
         prompts()
         pulse()
     }
-    func insert(_ rule: Rule) {
-        guard rule.valid, policy.rules.count < Policy.limit else { error = "请检查条件，规则上限为 512 条。"; return }
-        policy.rules.insert(rule, at: 0)
-        save()
+    @discardableResult
+    func change(_ change: RuleChange) -> Bool {
+        do {
+            if !rulesReadable {
+                guard case .replace = change else { throw RuleProblem.file }
+            }
+            var next = policy
+            next.rules = try change.applying(to: policy.rules)
+            try ruleStore.save(next)
+            policy = next
+            rulesReadable = true
+            ruleError = ""
+            return true
+        } catch {
+            ruleError = error.localizedDescription
+            return false
+        }
     }
-    func delete(_ id: UUID) {
-        policy.rules.removeAll { $0.id == id }
-        save()
-    }
-    private func save() {
-        do { UserDefaults.standard.set(try JSONEncoder().encode(policy.rules), forKey: rulesKey) }
-        catch { self.error = error.localizedDescription }
+    func setOffline(_ value: OfflineMode) {
+        guard rulesReadable else { return }
+        var next = policy
+        next.offline = value
+        do {
+            try ruleStore.save(next)
+            policy = next
+            ruleError = ""
+        } catch { ruleError = error.localizedDescription }
     }
     private func flush(refresh: Bool = true) {
         guard !nextStorage.isEmpty else { return }

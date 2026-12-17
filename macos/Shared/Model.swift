@@ -115,12 +115,16 @@ struct Rule: Codable, Identifiable, Equatable {
     var transport = ""
     var direction = ""
     var allow = false
+    var paused = false
     static func host(_ value: String) -> String {
         let s = value.lowercased()
         return s.hasSuffix(".") ? String(s.dropLast()) : s
     }
     var valid: Bool {
-        guard (!appKey.isEmpty || !network.isEmpty || !domain.isEmpty || port != nil),
+        guard appKey.utf8.count <= 512, appName.utf8.count <= 512, network.utf8.count <= 64,
+              domain.utf8.count <= 256,
+              [appKey, appName, network, domain].allSatisfy({ $0.rangeOfCharacter(from: .controlCharacters) == nil }),
+              (!appKey.isEmpty || !network.isEmpty || !domain.isEmpty || port != nil),
               ["", "TCP", "UDP"].contains(transport),
               ["", "入站", "出站"].contains(direction),
               network.isEmpty || Prefix(network) != nil,
@@ -136,17 +140,17 @@ struct Rule: Codable, Identifiable, Equatable {
         }
     }
     func matches(_ flow: Flow) -> Bool {
-        guard valid, appKey.isEmpty || appKey == flow.app.key,
+        guard !paused, appKey.isEmpty || appKey == flow.app.key,
               transport.isEmpty || transport == flow.transport,
               direction.isEmpty || direction == flow.direction,
               port == nil || port == flow.port,
-              network.isEmpty || Prefix(network)?.contains(flow.ip) == true else { return false }
+              network.isEmpty || Prefix(network)?.contains(flow.ip) == true, valid else { return false }
         guard !domain.isEmpty else { return true }
         let pattern = Self.host(domain), name = Self.host(flow.domain)
         return pattern.hasPrefix("*.") ? name.hasSuffix(String(pattern.dropFirst())) : name == pattern
     }
     var summary: String {
-        [appKey.isEmpty ? "所有应用" : appName, direction, transport, network, domain,
+        [appKey.isEmpty ? "所有应用" : (appName.isEmpty ? appKey : appName), direction, transport, network, domain,
          port.map { "端口 \($0)" } ?? ""].filter { !$0.isEmpty }.joined(separator: "  ·  ")
     }
 }
@@ -154,6 +158,7 @@ struct Rule: Codable, Identifiable, Equatable {
 struct Policy: Codable, Equatable {
     var enabled = false
     var rules: [Rule] = []
+    var offline: OfflineMode = .allow
     static let limit = 512
     func decide(_ flow: Flow, online: Bool, pendingCount: Int) -> Outcome {
         guard online else { return .offline }
@@ -175,6 +180,9 @@ struct Request: Codable {
     var policy: Policy
     var decisions: [UUID: Bool]
     var refresh: Bool
+    func acceptable(continuing: Bool) -> Bool {
+        refresh ? (!policy.enabled && decisions.isEmpty) : continuing
+    }
 }
 struct Batch: Codable {
     var flows: [Flow]

@@ -25,7 +25,7 @@ struct MenuContent: View {
         Text("Skynet · \(model.status)")
         Text("\(model.live.count) 条连接，\(model.pending.count) 条待决定")
         Button("显示主窗口") { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }
-        if model.online { Toggle("规则与询问", isOn: $model.policy.enabled) }
+        if model.online && model.rulesReadable { Toggle("规则与询问", isOn: $model.policy.enabled) }
         Divider()
         Button("退出 Skynet") { NSApp.terminate(nil) }.keyboardShortcut("q")
     }
@@ -67,7 +67,7 @@ struct Dashboard: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Label(model.status, systemImage: model.confirmed ? "shield.fill" : "eye")
                         .foregroundStyle(model.confirmed ? Color.green : .secondary)
-                    Text("Skynet 0.1.2  ·  Apple Silicon").font(.caption).foregroundStyle(.secondary)
+                    Text("Skynet 0.1.3  ·  Apple Silicon").font(.caption).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading).padding()
             }
         } detail: {
@@ -89,10 +89,17 @@ struct Dashboard: View {
                         }
                     }.padding(10).background(.orange.opacity(0.12))
                 }
+                if !model.ruleError.isEmpty && model.draft == nil && model.importPreview == nil {
+                    HStack {
+                        Text(model.ruleError).foregroundStyle(.red)
+                        Spacer()
+                        Button("关闭") { model.ruleError = "" }
+                    }.padding(10)
+                }
                 if model.lost > 0 { Text("负载过高，已有 \(model.lost) 次流事件未完整记录。").foregroundStyle(.orange) }
                 switch model.selectedPage ?? .live {
                 case .live, .history: connections
-                case .rules: rules
+                case .rules: RulesView(model: model)
                 case .settings: settings
                 }
             }
@@ -102,7 +109,9 @@ struct Dashboard: View {
                 selection = nil
                 if model.selectedPage == .history { model.query() }
             }
-            .sheet(item: $model.draft) { rule in RuleEditor(rule: rule, model: model) }
+            .sheet(item: $model.draft) { rule in
+                RuleEditor(rule: rule, model: model, editing: model.policy.rules.contains { $0.id == rule.id })
+            }
             .alert("清空本地连接历史？", isPresented: $clear) {
                 Button("取消", role: .cancel) {}
                 Button("清空", role: .destructive) { model.clearHistory() }
@@ -132,7 +141,7 @@ struct Dashboard: View {
                 if model.selectedPage == .history {
                     Button("清空历史") { clear = true }
                 } else if model.online {
-                    Toggle("规则与询问", isOn: $model.policy.enabled).toggleStyle(.switch)
+                    Toggle("规则与询问", isOn: $model.policy.enabled).toggleStyle(.switch).disabled(!model.rulesReadable)
                 }
             }.padding()
             Divider()
@@ -175,6 +184,7 @@ struct Dashboard: View {
                     }.textSelection(.enabled)
                     Spacer()
                     Button("根据连接新建规则") {
+                        model.ruleError = ""
                         model.draft = Rule(appKey: flow.app.key, appName: flow.app.name,
                                            network: flow.ip, port: flow.port > 0 ? flow.port : nil,
                                            transport: flow.transport, direction: flow.direction == "未知" ? "" : flow.direction)
@@ -182,30 +192,6 @@ struct Dashboard: View {
                 }.padding()
             } else {
                 Text("选择连接可查看签名和路径，或创建规则。").foregroundStyle(.secondary).padding(12)
-            }
-        }
-    }
-
-    private var rules: some View {
-        VStack(alignment: .leading) {
-            HStack {
-                Text("从上往下匹配，新增的规则优先。未匹配时询问。").foregroundStyle(.secondary)
-                Spacer()
-                Button("新建规则", systemImage: "plus") { model.draft = Rule() }.buttonStyle(.borderedProminent)
-            }.padding()
-            if !model.confirmed { Text("当前规则未生效。需要连接系统扩展并开启「规则与询问」。").padding(.horizontal).foregroundStyle(.orange) }
-            List(model.policy.rules) { rule in
-                HStack {
-                    Text(rule.allow ? "允许" : "拒绝").foregroundStyle(rule.allow ? Color.green : .red)
-                    VStack(alignment: .leading) {
-                        Text(rule.summary)
-                        if !rule.appKey.isEmpty { Text(rule.appKey).font(.caption).foregroundStyle(.secondary) }
-                    }
-                    Spacer()
-                    Button("删除", role: .destructive) { model.delete(rule.id) }
-                }.padding(.vertical, 5)
-            }.overlay {
-                if model.policy.rules.isEmpty { ContentUnavailableView("尚未设置规则", systemImage: "shield") }
             }
         }
     }
@@ -223,11 +209,18 @@ struct Dashboard: View {
                     if model.configured && !model.online {
                         Text("客户端构建 \(Config.build) · 请检查「系统设置 → 通用 → 登录项与扩展 → 网络扩展」中的 SkynetFilter。「修复连接」将重新申请启用内置扩展并保存过滤配置，恢复后只观察。")
                     }
-                    Toggle("规则与询问", isOn: $model.policy.enabled).disabled(!model.online)
-                    Text("默认观察。开启后未知 TCP 连接等待 30 秒，UDP 等待 8 秒，超时拒绝。客户端失联时扩展放行。")
+                    Toggle("规则与询问", isOn: $model.policy.enabled).disabled(!model.online || !model.rulesReadable)
+                    Text("默认观察。开启后未知 TCP 连接等待 30 秒，UDP 等待 8 秒，超时拒绝。")
                 } else {
                     Text("此构建仅支持本地观察。使用开发者证书和描述文件构建后，才能安装系统扩展。")
                 }
+            }
+            Section("客户端失联时") {
+                Picker("离线处理", selection: Binding(get: { model.policy.offline }, set: { model.setOffline($0) })) {
+                    Text("全部放行（默认）").tag(OfflineMode.allow)
+                    Text("短时沿用已启用规则").tag(OfflineMode.keepRules)
+                }.disabled(!model.rulesReadable)
+                Text("仅在「规则与询问」已生效时适用。失联后待决定和未匹配连接放行。短时模式最多延续至最后通信后 60 秒，切换用户或重连后结束。")
             }
             Section("启动与隐私") {
                 Toggle("登录时启动", isOn: Binding(get: { model.login }, set: { _ in model.toggleLogin() }))
