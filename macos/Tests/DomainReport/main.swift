@@ -25,7 +25,7 @@ sqlite3_bind_double(statement, 1, start.timeIntervalSince1970)
 sqlite3_bind_double(statement, 2, end.timeIntervalSince1970)
 var stats = DomainCounts(), cache = DomainCache(), legacy = 0
 let decoder = JSONDecoder()
-var proxyRange = DomainCounts()
+var proxyRange = DomainCounts(), port3478 = DomainCounts()
 var protocols = [String: DomainCounts]()
 while true {
     let result = sqlite3_step(statement)
@@ -37,6 +37,7 @@ while true {
     if flow.domainSchema != 1 { legacy += 1 }
     if replay { cache.apply(&flow, now: flow.start.timeIntervalSince1970) }
     stats.add(flow)
+    if flow.port == 3478 { port3478.add(flow) }
     if flow.proxyRange { proxyRange.add(flow) }
     protocols[flow.transport, default: DomainCounts()].add(flow)
 }
@@ -47,6 +48,7 @@ print("raw_nonempty=\(ratio(stats.original,stats.total)) direct=\(ratio(stats.di
 print("eligible_direct=\(ratio(stats.eligibleDirect,stats.eligible)) eligible_with_hints=\(ratio(stats.known,stats.eligible))")
 print("dns_answers=\(stats.dnsHints) prior_flows=\(stats.priorHints) eligible_unknown=\(stats.eligible-stats.known)")
 print("198.18/15 direct=\(ratio(proxyRange.eligibleDirect,proxyRange.eligible)) with_hints=\(ratio(proxyRange.known,proxyRange.eligible)) dns_answers=\(proxyRange.dnsHints)")
+print("port_3478 eligible=\(ratio(port3478.known,port3478.eligible)) unknown=\(port3478.eligible-port3478.known)")
 for scope in [DomainScope.inbound, .dns, .local] { print("\(scope.rawValue)=\(stats.excluded[scope,default:0])") }
 for transport in ["TCP","UDP"] {
     if let item = protocols[transport] { print("\(transport) eligible=\(ratio(item.known,item.eligible))") }

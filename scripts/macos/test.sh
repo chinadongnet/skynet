@@ -9,3 +9,6 @@ swiftc -swift-version 5 -target arm64-apple-macos15.0 -module-cache-path "$out/c
 swiftc -swift-version 5 -target arm64-apple-macos15.0 -module-cache-path "$out/cache" \
   macos/Shared/*.swift macos/Tests/XPC/main.swift -o "$out/xpc-tests"
 "$out/xpc-tests"
+swiftc -swift-version 5 -target arm64-apple-macos15.0 -module-cache-path "$out/cache" \
+  macos/Shared/*.swift macos/Tests/Rules/main.swift -o "$out/rule-tests"
+"$out/rule-tests"
