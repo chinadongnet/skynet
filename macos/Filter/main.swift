@@ -74,6 +74,10 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
               let req = try? JSONDecoder().decode(Request.self, from: data),
               req.decisions.count <= 128, (try? RuleArchive.validate(req.policy.rules)) != nil
         else { reply(Data()); return }
+        if let scope = req.policy.trial {
+            guard scope.pid == client.processIdentifier, req.policy.enabled,
+                  req.policy.offline == .allow, !req.refresh else { reply(Data()); return }
+        }
         let batch = state.sync { () -> Batch? in
             guard req.acceptable(continuing: owner == uid && online) else { return nil }
             if owner != uid || !online { reset() }
@@ -90,6 +94,7 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
             }
             var batch = Batch(flows: Array(changes.values), lost: lost, enabled: policy.enabled, snapshot: full)
             batch.build = Config.build
+            batch.trialID = policy.trial?.id
             if !unresolved.isEmpty {
                 batch.unresolved = unresolved.filter { changes[$0.key] != nil }
                 unresolved = unresolved.filter { active[$0.key] != nil }
@@ -212,7 +217,8 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
             }
             guard uid == owner else { return .allow() }
             record.domainSchema = 1
-            domains.apply(&record, now: uptime)
+            if let scope = policy.trial, scope.includes(record) { record.trialID = scope.id }
+            else { domains.apply(&record, now: uptime) }
             let outcome = policy.decide(record, online: true, pendingCount: pending.count)
             if active.count >= 8192 && !outcome.denied {
                 lost += 1

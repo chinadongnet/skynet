@@ -20,7 +20,7 @@ if signed and (not re.fullmatch(r"[A-Z0-9]{10}", team) or signer in ("", "-")):
 app_id = "dev.skynet.firewall"
 ext_id = app_id + ".filter"
 group = team + "." + app_id + ".ipc"
-build_number = "4"
+build_number = "5"
 service = group + ".b" + build_number
 
 def run(*args):

@@ -33,7 +33,7 @@ while true {
     guard result == SQLITE_ROW, let ptr = sqlite3_column_blob(statement, 0),
           var flow = try? decoder.decode(Flow.self, from: Data(bytes: ptr, count: Int(sqlite3_column_bytes(statement, 0))))
     else { fail("Incomplete or unreadable history") }
-    if flow.domainScope == .snapshot { continue }
+    if flow.trialID != nil || flow.domainScope == .snapshot { continue }
     if flow.domainSchema != 1 { legacy += 1 }
     if replay { cache.apply(&flow, now: flow.start.timeIntervalSince1970) }
     stats.add(flow)

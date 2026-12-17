@@ -63,6 +63,7 @@ struct Flow: Codable, Identifiable, Equatable {
     var closed = false
     var domainHint: DomainHint?
     var domainSchema: Int?
+    var trialID: UUID?
     var endpoint: String {
         let host = ip.isEmpty ? "地址未知" : ip.contains(":") ? "[\(ip)]" : ip
         return port > 0 ? "\(host):\(port)" : host
@@ -155,19 +156,32 @@ struct Rule: Codable, Identifiable, Equatable {
     }
 }
 
+// Only the authenticated host can exercise its own outbound 443 flows.
+// The endpoint is fixed in the development app. No other app is filtered in this mode.
+struct TrialScope: Codable, Equatable {
+    let id: UUID
+    let pid: Int32
+    func includes(_ flow: Flow) -> Bool {
+        flow.app.pid == pid && flow.direction == "出站" && flow.port == 443 &&
+        flow.app.key == "team:\(Config.team):\(Config.app)" && ["TCP", "UDP"].contains(flow.transport)
+    }
+}
+
 struct Policy: Codable, Equatable {
     var enabled = false
     var rules: [Rule] = []
     var offline: OfflineMode = .allow
+    var trial: TrialScope?
     static let limit = 512
     func decide(_ flow: Flow, online: Bool, pendingCount: Int) -> Outcome {
         guard online else { return .offline }
         guard enabled, ["TCP", "UDP"].contains(flow.transport) else { return .monitor }
+        if let trial, !trial.includes(flow) { return .monitor }
         if let rule = rules.first(where: { $0.matches(flow) }) { return rule.allow ? .allow : .block }
         return pendingCount < 128 ? .ask : .overload
     }
     func resolution(_ flow: Flow, expired: Bool, answer: Bool?) -> Outcome? {
-        if !enabled { return .monitor }
+        if !enabled || trial?.id != flow.trialID { return .monitor }
         if expired { return .timeout }
         if let answer { return answer ? .allow : .block }
         guard let rule = rules.first(where: { $0.matches(flow) }) else { return nil }
@@ -192,6 +206,7 @@ struct Batch: Codable {
     // Only sent to the authenticated host. Never a field of a persisted Flow.
     var unresolved: [UUID: Data]?
     var build: String?
+    var trialID: UUID?
 }
 @objc(SkynetFilterChannel) protocol FilterChannel {
     func exchange(_ data: Data, reply: @escaping (Data) -> Void)

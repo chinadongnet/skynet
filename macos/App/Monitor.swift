@@ -49,7 +49,23 @@ final class Monitor: ObservableObject {
     @Published var ruleError = ""
     @Published var importPreview: RulePreview?
     @Published var rulesReadable = true
+    @Published var trialStatus = ""
+    private var trial: Acceptance?
+    var testing: Bool { trial != nil }
+    func startTrial() {
+        guard online, !confirmed, !policy.enabled, !testing, pending.isEmpty else { return }
+        trial = Acceptance()
+        trialStatus = "等待扩展确认隔离范围"
+    }
+    func stopTrial(_ reason: String) {
+        guard let trial else { return }
+        if !trial.finished { trial.stop(reason) }
+        self.trial = nil
+        answers.removeAll()
+        trialStatus = trial.status
+    }
     var status: String {
+        if testing { return "隔离验收" }
         if !configured { return "本地观察" }
         if !online { return "扩展未连接" }
         return confirmed ? "规则与询问" : "扩展观察"
@@ -86,6 +102,7 @@ final class Monitor: ObservableObject {
         pulse()
     }
     private func reset() {
+        stopTrial("连接中断，已停止")
         online = false
         confirmed = false
         policy.enabled = false
@@ -100,12 +117,17 @@ final class Monitor: ObservableObject {
         if tick % 4 == 0 { flush() }
         if configured {
             let sent = answers
-            filter.poll(policy: policy, answers: sent) { [weak self] batch, refresh in
+            filter.poll(policy: trial?.policy ?? policy, answers: sent) { [weak self] batch, refresh in
                 guard let self else { return }
                 guard let batch else { self.reset(); return }
                 for id in sent.keys { self.answers[id] = nil }
                 self.online = true
-                self.confirmed = batch.enabled
+                self.confirmed = batch.enabled && batch.trialID == nil
+                if let run = self.trial {
+                    run.process(batch, answers: &self.answers)
+                    if run.finished { self.stopTrial("") }
+                    else if run.status != self.trialStatus { self.trialStatus = run.status }
+                }
                 if self.notice == "已配置，等待扩展连接" { self.notice = "" }
                 self.lost += batch.lost
                 if refresh { self.active.removeAll() }
@@ -137,7 +159,7 @@ final class Monitor: ObservableObject {
         }
     }
     private func prompts() {
-        pending = live.filter { $0.outcome == .ask && answers[$0.id] == nil }
+        pending = live.filter { $0.trialID == nil && $0.outcome == .ask && answers[$0.id] == nil }
             .sorted { ($0.deadline ?? .distantFuture) < ($1.deadline ?? .distantFuture) }
         if pending.isEmpty { panel?.orderOut(nil); return }
         if panel == nil {

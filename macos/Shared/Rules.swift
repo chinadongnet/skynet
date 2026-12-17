@@ -136,7 +136,7 @@ struct OfflineRules {
     private let rules: [Rule]
 
     init?(policy: Policy, owner: uid_t, now: ContinuousClock.Instant) {
-        guard policy.enabled, policy.offline == .keepRules, !policy.rules.isEmpty else { return nil }
+        guard policy.enabled, policy.trial == nil, policy.offline == .keepRules, !policy.rules.isEmpty else { return nil }
         self.owner = owner
         expires = now.advanced(by: .seconds(60))
         rules = policy.rules

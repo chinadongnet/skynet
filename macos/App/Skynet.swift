@@ -25,7 +25,7 @@ struct MenuContent: View {
         Text("Skynet · \(model.status)")
         Text("\(model.live.count) 条连接，\(model.pending.count) 条待决定")
         Button("显示主窗口") { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }
-        if model.online && model.rulesReadable { Toggle("规则与询问", isOn: $model.policy.enabled) }
+        if model.online && model.rulesReadable && !model.testing { Toggle("规则与询问", isOn: $model.policy.enabled) }
         Divider()
         Button("退出 Skynet") { NSApp.terminate(nil) }.keyboardShortcut("q")
     }
@@ -141,7 +141,7 @@ struct Dashboard: View {
                 if model.selectedPage == .history {
                     Button("清空历史") { clear = true }
                 } else if model.online {
-                    Toggle("规则与询问", isOn: $model.policy.enabled).toggleStyle(.switch).disabled(!model.rulesReadable)
+                    Toggle("规则与询问", isOn: $model.policy.enabled).toggleStyle(.switch).disabled(!model.rulesReadable || model.testing)
                 }
             }.padding()
             Divider()
@@ -209,17 +209,31 @@ struct Dashboard: View {
                     if model.configured && !model.online {
                         Text("客户端构建 \(Config.build) · 请检查「系统设置 → 通用 → 登录项与扩展 → 网络扩展」中的 SkynetFilter。「修复连接」将重新申请启用内置扩展并保存过滤配置，恢复后只观察。")
                     }
-                    Toggle("规则与询问", isOn: $model.policy.enabled).disabled(!model.online || !model.rulesReadable)
+                    Toggle("规则与询问", isOn: $model.policy.enabled).disabled(!model.online || !model.rulesReadable || model.testing)
                     Text("默认观察。开启后未知 TCP 连接等待 30 秒，UDP 等待 8 秒，超时拒绝。")
                 } else {
                     Text("此构建仅支持本地观察。使用开发者证书和描述文件构建后，才能安装系统扩展。")
                 }
             }
+            #if DEBUG
+            if model.filter.available {
+                Section("开发版 · 真机拦截验收") {
+                    Text("仅对 Skynet 自身到 chatgpt.com 的 TCP 与 QUIC 握手做限时测试，不发送 HTTP 请求。其他应用保持观察，不写入用户规则。")
+                    if model.testing {
+                        Button("停止验收") { model.stopTrial("已手动停止") }
+                    } else {
+                        Button("开始隔离验收") { model.startTrial() }
+                            .disabled(!model.online || model.confirmed || model.policy.enabled)
+                    }
+                    if !model.trialStatus.isEmpty { Text(model.trialStatus).textSelection(.enabled) }
+                }
+            }
+            #endif
             Section("客户端失联时") {
                 Picker("离线处理", selection: Binding(get: { model.policy.offline }, set: { model.setOffline($0) })) {
                     Text("全部放行（默认）").tag(OfflineMode.allow)
                     Text("短时沿用已启用规则").tag(OfflineMode.keepRules)
-                }.disabled(!model.rulesReadable)
+                }.disabled(!model.rulesReadable || model.testing)
                 Text("仅在「规则与询问」已生效时适用。失联后待决定和未匹配连接放行。短时模式最多延续至最后通信后 60 秒，切换用户或重连后结束。")
             }
             Section("启动与隐私") {

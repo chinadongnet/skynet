@@ -116,6 +116,23 @@ var permanentDeny = allow
 permanentDeny.allow = false
 check(decision(try RuleChange.insert(permanentDeny).applying(to: [])) == .block, "remember deny")
 
+let scope = TrialScope(id: UUID(), pid: getpid())
+let isolated = Policy(enabled: true, rules: [Rule(port: 443)], trial: scope)
+var testFlow = flow
+testFlow.app.pid = getpid()
+check(isolated.decide(testFlow, online: true, pendingCount: 0) == .monitor, "exclude other signature")
+testFlow.app.key = "team:\(Config.team):\(Config.app)"
+check(isolated.decide(testFlow, online: true, pendingCount: 0) == .block, "scope host")
+testFlow.direction = "入站"
+check(isolated.decide(testFlow, online: true, pendingCount: 0) == .monitor, "exclude inbound")
+testFlow.direction = "出站"
+testFlow.port = 53
+check(isolated.decide(testFlow, online: true, pendingCount: 0) == .monitor, "exclude DNS")
+testFlow.port = 443
+testFlow.app.pid = getpid() + 1
+check(isolated.decide(testFlow, online: true, pendingCount: 0) == .monitor, "exclude other process")
+testFlow.trialID = scope.id
+check(active.resolution(testFlow, expired: true, answer: false) == .monitor, "release old trial")
 let suiteID = UUID().uuidString
 let suite = "dev.skynet.test." + suiteID
 let defaults = UserDefaults(suiteName: suite)!
