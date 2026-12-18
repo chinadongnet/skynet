@@ -17,3 +17,6 @@ swiftc -swift-version 5 -target arm64-apple-macos15.0 -module-cache-path "$out/c
 swiftc -swift-version 5 -target arm64-apple-macos15.0 -module-cache-path "$out/cache" \
   macos/Shared/*.swift macos/App/{History,Traffic}.swift macos/Tests/Traffic/main.swift -o "$out/traffic-tests"
 "$out/traffic-tests"
+swiftc -swift-version 5 -target arm64-apple-macos15.0 -module-cache-path "$out/cache" \
+  macos/Shared/*.swift macos/App/{History,Traffic}.swift macos/Tests/Storage/main.swift -o "$out/storage-tests"
+"$out/storage-tests"

@@ -17,6 +17,14 @@ struct TrafficControls: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
+            if let name = model.archiveName {
+                HStack {
+                    Label("只读归档 · \(name)", systemImage: "archivebox").lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    Button("返回本机历史") { model.closeArchive() }
+                }
+                Text("相对时间以归档时刻为准。离开历史与统计页面将关闭归档。").font(.caption).foregroundStyle(.secondary)
+            }
             HStack {
                 TextField("应用、域名、IP、端口或判定", text: $model.criteria.term)
                     .textFieldStyle(.roundedBorder).frame(minWidth: 130, maxWidth: .infinity)
@@ -29,8 +37,10 @@ struct TrafficControls: View {
                 Button(advanced.isEmpty ? "筛选" : "筛选 \(advanced.count)", systemImage: "line.3.horizontal.decrease.circle") {
                     showingFilters.toggle()
                 }.popover(isPresented: $showingFilters) { filters }
-                Button { model.query(reload: true) } label: { Image(systemName: "arrow.clockwise") }
-                    .disabled(model.querying).help("重新载入最新记录").accessibilityLabel("刷新")
+                if model.archiveName == nil {
+                    Button { model.query(reload: true) } label: { Image(systemName: "arrow.clockwise") }
+                        .disabled(model.querying).help("重新载入最新记录").accessibilityLabel("刷新")
+                }
                 Menu("导出") {
                     Button("全部匹配的明细 CSV") { save(summary: false) }
                     Button("当前分组汇总 CSV") { save(summary: true) }
@@ -49,8 +59,8 @@ struct TrafficControls: View {
                     ProgressView().controlSize(.small)
                     Text("正在计算…")
                 } else {
-                    Text("更新于 \(model.report.asOf.formatted(date: .omitted, time: .standard)) · 保留 \(model.report.retained) 条")
-                        .help("上限 10,000 条。翻页和导出使用同一份数据，点刷新读取最新记录。")
+                    Text("\(model.archiveName == nil ? "更新" : "归档")于 \(model.report.asOf.formatted(date: .abbreviated, time: .standard)) · 保留 \(model.report.retained) 条")
+                        .help("翻页和导出使用同一份数据，最多 10,000 条。")
                 }
                 if let focus = model.criteria.focus {
                     Button { model.criteria.focus = nil } label: {
