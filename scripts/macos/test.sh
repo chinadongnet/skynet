@@ -1,6 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+python3 scripts/macos/version.py check
+python3 scripts/macos/test-version.py
 out=macos/.build
 mkdir -p "$out/cache"
 swiftc -swift-version 5 -target arm64-apple-macos15.0 -module-cache-path "$out/cache" \

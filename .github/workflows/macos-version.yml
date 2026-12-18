@@ -1,0 +1,33 @@
+name: macOS version and changelog
+
+on:
+  pull_request:
+    branches:
+      - feature/macos-mvp
+      - 'codex/macos-*'
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check version and release notes against the PR base
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        shell: bash
+        run: |
+          git cat-file -e "$BASE_SHA^{commit}"
+          if git cat-file -e "$BASE_SHA:docs/macos-changelog.md" 2>/dev/null; then
+            python3 scripts/macos/version.py check --base "$BASE_SHA"
+          else
+            # The first rollout includes previously deployed builds missing from the integration branch.
+            python3 scripts/macos/version.py check --bootstrap "$BASE_SHA"
+          fi
+          python3 scripts/macos/test-version.py
