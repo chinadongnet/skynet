@@ -14,17 +14,18 @@ struct Skynet: App {
                 .onAppear { NSApp.setActivationPolicy(.regular) }
         }.defaultSize(width: 1180, height: 740)
         MenuBarExtra("Skynet", systemImage: model.confirmed ? "checkmark.shield.fill" : "shield") {
-            MenuContent(model: model)
+            MenuContent(count: model.feed.count, model: model)
         }
     }
 }
 
 struct MenuContent: View {
+    @ObservedObject var count: LiveCount
     @ObservedObject var model: Monitor
     @Environment(\.openWindow) private var openWindow
     var body: some View {
         Text("Skynet · \(model.status)")
-        Text("\(model.live.count) 条连接，\(model.pending.count) 条待决定")
+        Text("\(count.value) 条连接，\(model.pending.count) 条待决定")
         Button("显示主窗口") { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }
         if model.online && model.rulesReadable && !model.testing { Toggle("规则与询问", isOn: $model.policy.enabled) }
         Divider()
@@ -52,6 +53,43 @@ private func bytes(_ n: UInt64?) -> String {
     return ByteCountFormatter.string(fromByteCount: Int64(clamping: n), countStyle: .file)
 }
 
+// Only the live table subscribes to the high-frequency feed. Track its own
+// window so a visible prompt or menu cannot resume a hidden table.
+private struct LiveWindow: NSViewRepresentable {
+    let feed: LiveFeed
+
+    final class Probe: NSView {
+        weak var feed: LiveFeed?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            let center = NotificationCenter.default
+            center.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: nil)
+            guard let window else { feed?.setVisible(false); return }
+            center.addObserver(self, selector: #selector(updateVisibility),
+                               name: NSWindow.didChangeOcclusionStateNotification, object: window)
+            // Wait for SwiftUI to finish mounting the table before publishing.
+            DispatchQueue.main.async { [weak self] in self?.updateVisibility() }
+        }
+        @objc private func updateVisibility() {
+            feed?.setVisible(window?.occlusionState.contains(.visible) == true)
+        }
+    }
+    func makeNSView(context: Context) -> Probe {
+        let view = Probe()
+        view.feed = feed
+        return view
+    }
+    func updateNSView(_ nsView: Probe, context: Context) {}
+}
+
+private struct LiveTable<Content: View>: View {
+    @ObservedObject var feed: LiveFeed
+    let content: () -> Content
+    var body: some View {
+        content().background(LiveWindow(feed: feed).frame(width: 0, height: 0))
+    }
+}
+
 struct Dashboard: View {
     @ObservedObject var model: Monitor
     @ViewState private var clear = false
@@ -70,7 +108,7 @@ struct Dashboard: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Label(model.status, systemImage: model.confirmed ? "shield.fill" : "eye")
                         .foregroundStyle(model.confirmed ? Color.green : .secondary)
-                    Text("Skynet 0.1.6  ·  Apple Silicon").font(.caption).foregroundStyle(.secondary)
+                    Text("Skynet 0.1.7  ·  Apple Silicon").font(.caption).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading).padding()
             }
         } detail: {
@@ -111,7 +149,8 @@ struct Dashboard: View {
                 }
                 if model.lost > 0 { Text("负载过高，已有 \(model.lost) 次流事件未完整记录。").foregroundStyle(.orange) }
                 switch model.selectedPage ?? .live {
-                case .live, .history: connections
+                case .live: LiveTable(feed: model.feed) { connections }
+                case .history: connections
                 case .traffic: TrafficView(model: model)
                 case .rules: RulesView(model: model)
                 case .settings: settings

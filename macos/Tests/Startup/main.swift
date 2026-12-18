@@ -23,11 +23,13 @@ final class TestFilter: SystemFilter {
     var timeout: TimeInterval = 10
     override var readTimeout: TimeInterval { timeout }
     var polls = 0
+    var deliver: ((Batch?, Bool) -> Void)?
     var sendBatch = false
     override func readEnabled(_ completion: @escaping (Result<Bool, Error>) -> Void) {
         completions.append(completion)
     }
     override func poll(policy: Policy, answers: [UUID: Bool], receive: @escaping (Batch?, Bool) -> Void) {
+        deliver = receive
         polls += 1
         guard sendBatch else { return }
         sendBatch = false
@@ -147,4 +149,70 @@ try test("in-flight result and wake") { monitor, filter, history in
     check(monitor.configured && noSample(), "no fallback on resume")
     check(try history.find("").isEmpty, "no stale write after resume")
 }
-print("PASS \(checks) startup and source-transition checks")
+try test("independent live feed") { monitor, filter, history in
+    filter.reply(.success(true))
+    guard let receive = filter.deliver else { fatalError("no active poll") }
+    func send(_ rows: [Flow], snapshot: Bool = false, lost: Int = 0, enabled: Bool = false) {
+        filter.diagnostic("")
+        receive(Batch(flows: rows, lost: lost, enabled: enabled, snapshot: snapshot), snapshot)
+    }
+    var flow = fixture
+    flow.direction = "出站"
+    var second = flow
+    second.id = UUID()
+    second.start = flow.start.addingTimeInterval(-1)
+    monitor.selectedPage = .history
+    send([second, flow], snapshot: true)
+    let feed = monitor.feed
+    check(monitor.live == [flow, second] && feed.count.value == 2, "initial order and count")
+    var global = 0, table = 0, menu = 0
+    let subscriptions = [
+        monitor.objectWillChange.sink { global += 1 },
+        feed.objectWillChange.sink { table += 1 },
+        feed.count.objectWillChange.sink { menu += 1 }
+    ]
+    defer { withExtendedLifetime(subscriptions) {} }
+    for _ in 0..<100 { send([]) }
+    check(global == 0 && table == 0 && menu == 0, "empty heartbeats do not publish")
+    for i in 1...100 {
+        flow.received = UInt64(i)
+        send([flow])
+    }
+    check(global == 0 && table == 0 && menu == 0, "hidden updates stay isolated")
+    check(waitUntil { (try? history.find("").first?.received) == 100 }, "hidden counters still saved")
+    monitor.selectedPage = .live
+    let before = global
+    feed.setVisible(true)
+    feed.setVisible(true)
+    check(table == 1 && monitor.live == [flow, second], "resume once with latest counters")
+    send([flow])
+    send([second, flow], snapshot: true)
+    check(table == 1 && global == before && menu == 0, "identical snapshot and delta suppressed")
+    second.sent = 12
+    send([second])
+    check(table == 2 && monitor.live == [flow, second], "counter changes reuse sorted order")
+    second.start = flow.start.addingTimeInterval(1)
+    send([second])
+    check(table == 3 && monitor.live == [second, flow], "updated start invalidates order")
+    second.closed = true
+    send([second])
+    send([second])
+    check(table == 4 && menu == 1 && feed.count.value == 1 && monitor.live == [flow], "close once")
+    check(global == before, "visible stream does not refresh entire app")
+    feed.setVisible(false)
+    send([], snapshot: true)
+    check(table == 4 && menu == 2 && feed.count.value == 0, "snapshot reconciles while hidden")
+    feed.setVisible(true)
+    check(table == 5 && monitor.live.isEmpty, "no stale rows on restore")
+    send([], lost: 3, enabled: true)
+    check(global > before && monitor.lost == 3 && monitor.confirmed, "real status changes reach dashboard")
+    filter.diagnostic("offline")
+    let issue = global
+    filter.diagnostic("offline")
+    check(global == issue && monitor.connectionIssue == "offline", "same diagnostic suppressed")
+    send([])
+    check(monitor.connectionIssue.isEmpty && !monitor.confirmed, "connection recovery published")
+    receive(nil, false)
+    check(!monitor.online && monitor.pending.isEmpty, "disconnect resets online status")
+}
+print("PASS \(checks) startup, source-transition and live refresh checks")
