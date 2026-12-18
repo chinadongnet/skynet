@@ -3,20 +3,25 @@ import NetworkExtension
 import SystemExtensions
 import AppKit
 
-final class SystemFilter: NSObject, OSSystemExtensionRequestDelegate {
+class SystemFilter: NSObject, OSSystemExtensionRequestDelegate {
     var message: (String) -> Void = { _ in }
-    var configured: (Bool) -> Void = { _ in }
+    var sourceChanged: (CaptureSource) -> Void = { _ in }
+    private var source = CaptureSource.checking {
+        didSet { if source != oldValue { sourceChanged(source) } }
+    }
     private var request: OSSystemExtensionRequest?
     private var inspection: OSSystemExtensionRequest?
     private var finding = ""
     private var removing = false
     private var client: NSXPCConnection?
     private let attribution = HostAttribution()
+    var preferenceIssue: (String) -> Void = { _ in }
     var diagnostic: (String) -> Void = { _ in }
     private var recovery = Recovery()
-    private var loading = false
+    private var activeRead: UUID?
+    private var loading: Bool { activeRead != nil }
+    var readTimeout: TimeInterval { 10 }
     private var writing = false
-    private var lastEnabled: Bool?
     private var refreshPending = false
     private var retryLoad: DispatchWorkItem?
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
@@ -33,32 +38,47 @@ final class SystemFilter: NSObject, OSSystemExtensionRequestDelegate {
 
     var available: Bool { !Config.team.isEmpty }
 
-    func load() {
-        guard available else { return }
+    func readEnabled(_ completion: @escaping (Result<Bool, Error>) -> Void) {
+        let manager = NEFilterManager.shared()
+        manager.loadFromPreferences { error in
+            if let error { completion(.failure(error)) }
+            else { completion(.success(manager.isEnabled)) }
+        }
+    }
+
+    func load(recheck: Bool = false) {
+        guard available else { source = .local; return }
+        // A running extension session stays active during a routine preference refresh.
+        // A local sample, however, must never outlive a change to its source.
+        if recheck || source == .local { source = .checking }
         guard !loading, !writing, request == nil else { refreshPending = true; return }
         retryLoad?.cancel()
         retryLoad = nil
-        loading = true
+        let id = UUID()
+        activeRead = id
         refreshPending = false
-        let manager = NEFilterManager.shared()
-        manager.loadFromPreferences { error in
-            DispatchQueue.main.async {
-                self.loading = false
-                if let error {
-                    self.message("读取过滤配置失败，将重试 · \(error.localizedDescription)")
-                    let item = DispatchWorkItem { self.load() }
-                    self.retryLoad = item
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: item)
-                    return
-                }
-                if self.lastEnabled != nil && !manager.isEnabled { self.diagnostic("") }
-                let enabled = manager.isEnabled
-                if self.lastEnabled != enabled {
-                    self.lastEnabled = enabled
-                    self.configured(enabled)
-                }
-                if self.refreshPending { self.load() }
-            }
+        DispatchQueue.main.asyncAfter(deadline: .now() + readTimeout) { [weak self] in
+            self?.finishRead(id, .failure(URLError(.timedOut)))
+        }
+        readEnabled { [weak self] result in
+            DispatchQueue.main.async { self?.finishRead(id, result) }
+        }
+    }
+
+    private func finishRead(_ id: UUID, _ result: Result<Bool, Error>) {
+        guard activeRead == id else { return }
+        activeRead = nil
+        // A notification arrived during this read. Never publish the stale value.
+        if refreshPending { load(); return }
+        switch result {
+        case .failure(let error):
+            preferenceIssue("读取过滤配置失败，5 秒后重试 · \(error.localizedDescription)")
+            let item = DispatchWorkItem { [weak self] in self?.load() }
+            retryLoad = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: item)
+        case .success(let enabled):
+            preferenceIssue("")
+            source = enabled ? .system : .local
         }
     }
 
@@ -66,7 +86,7 @@ final class SystemFilter: NSObject, OSSystemExtensionRequestDelegate {
         guard available, request == nil, !writing else { return }
         if loading { message("正在读取系统配置，请稍后重试"); return }
         submit(false)
-        configured(lastEnabled == true)
+        source = .checking
     }
     func disable(remove: Bool = false) {
         guard available, request == nil, !writing else { return }
@@ -95,8 +115,7 @@ final class SystemFilter: NSObject, OSSystemExtensionRequestDelegate {
         guard request === self.request else { return }
         self.request = nil
         message(error.localizedDescription)
-        lastEnabled = nil
-        load()
+        load(recheck: true)
     }
     func request(_ request: OSSystemExtensionRequest, didFinishWithResult result: OSSystemExtensionRequest.Result) {
         if request === inspection { inspection = nil; return }
@@ -114,8 +133,7 @@ final class SystemFilter: NSObject, OSSystemExtensionRequestDelegate {
                 if let error {
                     self.writing = false
                     self.message(error.localizedDescription)
-                    self.lastEnabled = nil
-                    self.load()
+                    self.load(recheck: true)
                     return
                 }
                 if enable {
@@ -137,12 +155,10 @@ final class SystemFilter: NSObject, OSSystemExtensionRequestDelegate {
                                 return
                             }
                             self.message("过滤配置未保存 · \(error.localizedDescription)")
-                            self.lastEnabled = nil
-                            self.load()
+                            self.load(recheck: true)
                             return
                         }
-                        self.lastEnabled = enable
-                        self.configured(enable)
+                        self.source = enable ? .system : .local
                         self.message(enable ? "已配置，等待扩展连接" : "系统过滤已关闭")
                         if remove { self.submit(true) } else if self.refreshPending { self.load() }
                     }

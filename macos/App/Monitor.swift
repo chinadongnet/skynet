@@ -3,6 +3,8 @@ import ServiceManagement
 
 private final class Worker {
     let queue = DispatchQueue(label: "dev.skynet.storage", qos: .utility)
+    let directory: URL
+    init(directory: URL) { self.directory = directory }
     var observer = Observer()
     var history: History?
     var buffer = HistoryBuffer()
@@ -15,8 +17,7 @@ private final class Worker {
     var asOf = Date()
     func database() throws -> History {
         if let history { return history }
-        let dir = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                             appropriateFor: nil, create: true).appendingPathComponent("Skynet")
+        let dir = directory
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
                                                attributes: [.posixPermissions: 0o700])
         let db = try History(dir.appendingPathComponent("connections.sqlite").path)
@@ -43,9 +44,11 @@ final class Monitor: ObservableObject {
     private var termination: NSObjectProtocol?
     var history: [Flow] { report.page(pageIndex) }
     @Published var policy = Policy()
-    @Published var configured = false
+    @Published private(set) var source = CaptureSource.checking
+    var configured: Bool { source == .system }
     @Published var online = false
     @Published var confirmed = false
+    @Published var preferenceIssue = ""
     @Published var connectionIssue = ""
     @Published var notice = ""
     @Published var error = ""
@@ -55,8 +58,8 @@ final class Monitor: ObservableObject {
     @Published var selectedPage: Page? = .live
     @Published var search = ""
     @Published var draft: Rule?
-    let filter = SystemFilter()
-    private let worker = Worker()
+    let filter: SystemFilter
+    private let worker: Worker
     private var timer: Timer?
     private var panel: NSPanel?
     private var answers = [UUID: Bool]()
@@ -66,8 +69,7 @@ final class Monitor: ObservableObject {
     private var tick = 0
     private var generation = 0
     private var nextStorage: [UUID: Flow] = [:]
-    private let ruleStore = RuleStore(directory: URL.applicationSupportDirectory.appendingPathComponent("Skynet"),
-                                      defaults: .standard)
+    private let ruleStore: RuleStore
     @Published var ruleError = ""
     @Published var importPreview: RulePreview?
     @Published var rulesReadable = true
@@ -89,27 +91,33 @@ final class Monitor: ObservableObject {
     var status: String {
         if capture.paused { return "已暂停采样" }
         if testing { return "隔离验收" }
-        if !configured { return "本地观察" }
+        if source == .checking { return "正在读取过滤配置" }
+        if source == .local { return "本地观察" }
         if !online { return "扩展未连接" }
         return confirmed ? "规则与询问" : "扩展观察"
     }
 
-    init() {
+    init(directory: URL = URL.applicationSupportDirectory.appendingPathComponent("Skynet"),
+         defaults: UserDefaults = .standard, filter: SystemFilter = SystemFilter()) {
+        self.filter = filter
+        worker = Worker(directory: directory)
+        ruleStore = RuleStore(directory: directory, defaults: defaults)
         do { policy = try ruleStore.load() }
         catch {
             rulesReadable = false
             self.error = "本地规则无法读取。请从有效的备份恢复，原数据尚未覆盖。"
         }
+        filter.preferenceIssue = { [weak self] in self?.preferenceIssue = $0 }
         filter.diagnostic = { [weak self] in self?.connectionIssue = $0 }
         filter.message = { [weak self] in self?.notice = $0 }
-        filter.configured = { [weak self] value in
-            guard let self else { return }
+        filter.sourceChanged = { [weak self] value in
+            guard let self, self.source != value else { return }
             self.generation += 1
-            self.configured = value
+            self.source = value
             self.filter.disconnect()
             self.reset()
-            self.live = []
-            self.pulse()
+            self.worker.queue.async { [worker = self.worker] in worker.observer = Observer() }
+            self.pulse(immediate: true)
         }
         watchSession()
         flush(maintenance: true)
@@ -117,7 +125,6 @@ final class Monitor: ObservableObject {
         let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in self?.pulse() }
         RunLoop.main.add(t, forMode: .common)
         timer = t
-        pulse()
     }
     private func watchSession() {
         let center = NSWorkspace.shared.notificationCenter
@@ -135,8 +142,8 @@ final class Monitor: ObservableObject {
                 self.flush(maintenance: true)
                 self.worker.queue.async { [worker = self.worker] in worker.observer = Observer() }
                 if !self.capture.paused {
-                    self.filter.load()
-                    self.pulse()
+                    self.filter.load(recheck: true)
+                    self.pulse(immediate: true)
                 }
             })
         }
@@ -173,7 +180,7 @@ final class Monitor: ObservableObject {
         panel?.orderOut(nil)
         live = []
     }
-    private func pulse() {
+    private func pulse(immediate: Bool = false) {
         guard !capture.paused else { return }
         tick += 1
         if tick % 4 == 0 { flush(maintenance: tick % 120 == 0) }
@@ -202,14 +209,14 @@ final class Monitor: ObservableObject {
                     self.prompts()
                 }
             }
-        } else if !sampling && (tick == 1 || tick % 4 == 0) {
+        } else if source == .local && !sampling && (immediate || tick % 4 == 0) {
             sampling = true
             let epoch = generation
             worker.queue.async { [worker] in
                 let sample = worker.observer.sample()
                 DispatchQueue.main.async {
                     self.sampling = false
-                    guard self.generation == epoch else { return }
+                    guard self.generation == epoch, self.source == .local, !self.capture.paused else { return }
                     if let issue = sample.failure { self.notice = issue }
                     else if self.notice.hasPrefix("没有可见连接") { self.notice = "" }
                     let known = Set(self.live.map(\.id))
