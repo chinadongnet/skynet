@@ -93,6 +93,87 @@ struct DiagnosticTests {
         for _ in 0..<100 where session.loading { try await Task.sleep(for: .milliseconds(10)) }
         check(session.snapshot == nil && session.error == .invalidRow &&
               session.error?.message.contains("private-marker") == false, "no raw content in errors")
+        // Follow mode uses the same seven columns and exclusions as the static import.
+        let failed = "1710000002000\tstatic.example.org\tPOST\t503\t125\t100\t10"
+        let denied = line.replacingOccurrences(of: "API.example.org", with: "auth.example.org")
+        var tail = DiagnosticTail(scope: scope)
+        let initial = try tail.append(Data((header + "\r\n" + line + "\n" + denied + "\n" + failed.prefix(8)).utf8))
+        check(initial?.rows.count == 1 && initial?.excluded == 1, "complete rows only")
+        check(try tail.append(Data((failed.dropFirst(8) + "\r").utf8)) == nil, "split CRLF")
+        let second = try tail.append(Data("\n".utf8))!
+        check(second.rows.map(\.id) == [2,0] && second.excluded == 1, "stable IDs, newest first")
+        let totals = DiagnosticTotals(second.rows)
+        check(totals.averageMS == 78 && totals.serverErrors == 1 && totals.clientErrors == 0, "average and errors")
+        check(totals.received == 100 && totals.sent == 138, "byte totals")
+        check(DiagnosticTotals([]).averageMS == nil, "empty selection")
+        check(DiagnosticTotals(DiagnosticQuery(upper: "299").filtered(second)).serverErrors == 0, "filtered totals")
+        check(DiagnosticTotals(snapshot.rows).clientErrors == 2, "4xx total")
+        let maxLine = "1710000000000\tapi.example.org\tGET\t200\t31\t9223372036854775807\t9223372036854775807"
+        let wide = try parse([maxLine, maxLine, maxLine])
+        check(DiagnosticTotals(wide.rows).sent == UInt128(Int.max) * 3, "wide counters")
+        let bulk = try tail.append(Data(String(repeating: line + "\n", count: 10000).utf8))!
+        check(bulk.rows.count == 10000 && bulk.rows.first?.id == 10002 && bulk.rows.last?.id == 3,
+              "rolling window keeps only the newest records")
+        check(bulk.hosts == ["api.example.org"], "evicted hosts leave the list")
+        check(rejected { _ = try tail.append(Data(repeating: 65, count: 514)) }, "bounded partial line")
+        check(rejected { _ = try tail.append(Data((line + "\textra\n").utf8)) }, "strict validation on append")
+        check(rejected { _ = try tail.append(Data(repeating: 65, count: 4194305)) }, "bounded increment")
+
+        func write(_ value: String) throws {
+            let writer = try FileHandle(forWritingTo: file)
+            defer { try? writer.close() }
+            try writer.seekToEnd()
+            try writer.write(contentsOf: Data(value.utf8))
+        }
+        func until(_ done: () -> Bool) async throws -> Bool {
+            for _ in 0..<150 {
+                if done() { return true }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            return done()
+        }
+        let liveFile = Data((header + "\n" + line + "\n").utf8)
+        try liveFile.write(to: file)
+        session.load(file, scope: scope, follow: true)
+        check(try await until { session.snapshot?.rows.count == 1 }, "initial live load")
+        check(session.following && !session.paused, "explicit follow")
+        try write(failed + "\n" + denied + "\n")
+        check(try await until { session.snapshot?.rows.count == 2 }, "append notification")
+        check(session.snapshot?.excluded == 1, "scope remains enforced")
+        session.togglePause()
+        try write(line + "\n")
+        try await Task.sleep(for: .milliseconds(500))
+        check(session.paused && session.snapshot?.rows.count == 2, "pause fixes visible snapshot")
+        session.togglePause()
+        check(try await until { session.snapshot?.rows.count == 3 }, "resume catches up once")
+        try write("not-a-row\n")
+        check(try await until { session.error == .invalidRow }, "malformed stream stops")
+        check(!session.following && session.snapshot == nil, "bad input clears data")
+        try liveFile.write(to: file)
+        session.load(file, scope: scope, follow: true)
+        check(try await until { session.snapshot != nil }, "reopen after error")
+        try liveFile.write(to: file, options: .atomic)
+        check(try await until { session.error == .changed }, "replacement requires new grant")
+        check(session.snapshot == nil && !session.following, "no transfer to replacement")
+        session.load(file, scope: scope, follow: true)
+        check(try await until { session.snapshot != nil }, "fresh grant")
+        let writer = try FileHandle(forWritingTo: file)
+        try writer.truncate(atOffset: 0)
+        try writer.close()
+        check(try await until { session.error == .changed }, "truncate stops follow")
+        try liveFile.write(to: file)
+        session.load(file, scope: scope, follow: true)
+        check(try await until { session.snapshot != nil }, "ready before cancellation")
+        session.togglePause()
+        try write(failed + "\n")
+        session.close()
+        session.load(file, scope: scope)
+        check(try await until { session.snapshot?.rows.count == 2 }, "switch to static mode")
+        try write(line + "\n")
+        try await Task.sleep(for: .milliseconds(400))
+        check(!session.following && !session.paused && session.snapshot?.rows.count == 2,
+              "old watcher cannot update later one-shot preview")
+        session.close()
         print("PASS \(checks) HTTP diagnostics checks")
     }
 }
