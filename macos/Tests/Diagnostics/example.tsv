@@ -1,0 +1,17 @@
+timestamp_ms	host	method	status	duration_ms	received_bytes	sent_bytes
+1710000000000	api.example.org	GET	200	12	256	63
+1710000060000	api.example.org	POST	200	13	271	64
+1710000120000	api.example.org	GET	200	14	286	65
+1710000180000	api.example.org	POST	404	15	301	66
+1710000240000	api.example.org	GET	200	16	316	67
+1710000300000	api.example.org	POST	200	17	331	68
+1710000360000	api.example.org	GET	200	18	346	69
+1710000420000	api.example.org	POST	200	19	361	70
+1710000480000	api.example.org	GET	200	20	376	71
+1710000540000	api.example.org	POST	200	21	391	72
+1710000600000	api.example.org	GET	200	22	406	73
+1710000660000	api.example.org	POST	200	23	421	74
+1710000720000	api.example.org	GET	200	24	436	75
+1710000780000	static.example.org	POST	200	25	451	76
+1710000840000	auth.example.org	GET	200	26	466	77
+1710000900000	other.example.org	POST	200	27	481	78

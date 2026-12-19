@@ -37,6 +37,14 @@ def next_version(version):
     return f"{prefix}.{int(patch) + 1}"
 
 
+# Only explicitly planned milestone transitions may reset the patch number.
+MILESTONES = {"0.1.9": "0.2.0"}
+
+
+def adjacent(old, new):
+    return new == next_version(old) or new == MILESTONES.get(old)
+
+
 def validate(files, base=None, bootstrap=False):
     version, build = project_version(files[PROJECT])
     require(files[DOC].count(f"当前开发版为 v{version}（构建 {build}）") == 1, "开发文档的版本或构建号不一致")
@@ -63,7 +71,7 @@ def validate(files, base=None, bootstrap=False):
         require(any(note != "无" for note in notes), "请填写实际改动")
         if i:
             require(int(headers[i - 1][2]) > int(h[2]), "构建号必须递增")
-            require(next_version(h[1]) == headers[i - 1][1], "相邻 PR 的末位版本号应递增一次")
+            require(adjacent(h[1], headers[i - 1][1]), "相邻 PR 应递增一个补丁版本或进入指定里程碑")
     if base is not None:
         old, old_build = project_version(base)
         if bootstrap:
@@ -74,15 +82,17 @@ def validate(files, base=None, bootstrap=False):
             old, old_build = "0.1.4", 6
             if (version, build) == (old, old_build):
                 return version, build
-        require(version == next_version(old) and build == old_build + 1,
-                f"基准为 v{old}（{old_build}），新 PR 应为 v{next_version(old)}（{old_build+1}）")
+        require(adjacent(old, version) and build == old_build + 1,
+                f"基准为 v{old}（{old_build}），新 PR 应递增一个补丁版本或进入指定里程碑（{old_build+1}）")
         require(len(headers) >= 2 and headers[1].groups() == (old, str(old_build)), "更新日志应保留基准版本")
     return version, build
 
 
-def advance(files, notes):
+def advance(files, notes, milestone=None):
     version, build = validate(files)
-    new, number = next_version(version), build + 1
+    if milestone is not None:
+        require(MILESTONES.get(version) == milestone, "未声明的里程碑升级")
+    new, number = milestone or next_version(version), build + 1
     require(any(note != "无" for note in notes), "至少填写一个类别的实际变化")
     require(all(note and '\n' not in note and '\r' not in note for note in notes), "各类内容请使用单行文字")
     result = files.copy()
@@ -111,6 +121,7 @@ def main():
     bump = commands.add_parser("bump")
     for name, label in LABELS:
         bump.add_argument("--" + name, default="无", help=label)
+    bump.add_argument("--milestone", help="显式切换到开发计划指定的版本")
     bump.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     files = {path: (ROOT / path).read_text(encoding="utf-8") for path in FILES}
@@ -123,7 +134,7 @@ def main():
         version, build = validate(files, base, bootstrap=bool(args.bootstrap))
         print(f"PASS macOS v{version} · 构建 {build} · 版本和更新日志一致")
     else:
-        result = advance(files, [getattr(args, name).strip() for name, _ in LABELS])
+        result = advance(files, [getattr(args, name).strip() for name, _ in LABELS], args.milestone)
         print(result[LOG].split("\n## ", 2)[1])
         if not args.dry_run:
             for path in FILES:

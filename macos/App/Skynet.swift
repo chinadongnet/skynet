@@ -34,7 +34,7 @@ struct MenuContent: View {
 }
 
 enum Page: String, CaseIterable, Identifiable {
-    case live = "实时连接", history = "连接历史", traffic = "流量统计", rules = "防火墙规则", settings = "设置"
+    case live = "实时连接", history = "连接历史", traffic = "流量统计", diagnostics = "HTTPS 分析", rules = "防火墙规则", settings = "设置"
     var id: Self { self }
     var usesReport: Bool { self == .history || self == .traffic }
     var icon: String {
@@ -42,6 +42,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .live: "waveform.path.ecg"
         case .history: "clock.arrow.circlepath"
         case .traffic: "chart.bar.xaxis"
+        case .diagnostics: "doc.text.magnifyingglass"
         case .rules: "line.3.horizontal.decrease.circle"
         case .settings: "gearshape"
         }
@@ -108,7 +109,7 @@ struct Dashboard: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Label(model.status, systemImage: model.confirmed ? "shield.fill" : "eye")
                         .foregroundStyle(model.confirmed ? Color.green : .secondary)
-                    Text("Skynet 0.1.9  ·  Apple Silicon").font(.caption).foregroundStyle(.secondary)
+                    Text("Skynet 0.2.0  ·  Apple Silicon").font(.caption).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading).padding()
             }
         } detail: {
@@ -152,6 +153,7 @@ struct Dashboard: View {
                 case .live: LiveTable(feed: model.feed) { connections }
                 case .history: connections
                 case .traffic: TrafficView(model: model)
+                case .diagnostics: HTTPDiagnosticsView()
                 case .rules: RulesView(model: model)
                 case .settings: settings
                 }
