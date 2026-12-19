@@ -97,14 +97,17 @@ final class History {
     func record(_ flows: [Flow], now: Date = Date()) throws {
         guard !flows.isEmpty else { return }
         // Counter updates must not touch the rowid, UUID or chronological index.
-        let update = try prepare("UPDATE flows SET keywords=?3, payload=?4 WHERE id=?1 AND started=?2")
-        defer { sqlite3_finalize(update) }
-        let insert = try prepare("INSERT OR REPLACE INTO flows VALUES(?,?,?,?)")
-        defer { sqlite3_finalize(insert) }
+        let upsert = try prepare("""
+            INSERT INTO flows(id, started, keywords, payload) VALUES(?,?,?,?)
+            ON CONFLICT(id) DO UPDATE SET keywords=excluded.keywords, payload=excluded.payload
+            WHERE flows.started=excluded.started
+            """)
+        defer { sqlite3_finalize(upsert) }
+        let reschedule = try prepare("UPDATE flows SET started=?2, keywords=?3, payload=?4 WHERE id=?1")
+        defer { sqlite3_finalize(reschedule) }
         let encoder = JSONEncoder()
         let cutoff = retention.cutoff(now) ?? .distantPast
         try transaction {
-            var inserted = false
             for f in flows where f.start >= cutoff {
                 let payload = try encoder.encode(f)
                 let id = f.id.uuidString, keywords = f.search.lowercased()
@@ -116,14 +119,17 @@ final class History {
                           payload.withUnsafeBytes({ sqlite3_bind_blob(stmt, 4, $0.baseAddress, Int32($0.count), transient) }) == SQLITE_OK,
                           sqlite3_step(stmt) == SQLITE_DONE else { throw failure }
                 }
-                try write(update)
-                if sqlite3_changes(db) == 0 {
-                    try write(insert)
-                    inserted = true
-                }
+                try write(upsert)
+                // The upsert's WHERE clause skips only an ID with a different start.
+                if sqlite3_changes(db) == 0 { try write(reschedule) }
             }
             try expire(now: now)
-            if inserted {
+            let count = try prepare("SELECT count(*) FROM flows")
+            defer { sqlite3_finalize(count) }
+            guard sqlite3_step(count) == SQLITE_ROW else { throw failure }
+            let overflow = sqlite3_column_int64(count, 0) > Int64(Self.limit)
+            sqlite3_reset(count)
+            if overflow {
                 try execute("DELETE FROM flows WHERE rowid IN (SELECT rowid FROM flows ORDER BY started DESC, id DESC LIMIT -1 OFFSET \(Self.limit))")
             }
         }

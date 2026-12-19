@@ -54,7 +54,7 @@ func run() throws {
         check(try db.find("") == [fresh, edge, old], "legacy data")
         // A replace would trip the insert trigger. Counters and search text
         // must change in place even if their encoded length changes.
-        sql(lock, "CREATE TRIGGER no_reinsert BEFORE INSERT ON flows BEGIN SELECT RAISE(ABORT, 'unexpected insert'); END")
+        sql(lock, "CREATE TRIGGER no_reinsert AFTER INSERT ON flows BEGIN SELECT RAISE(ABORT, 'unexpected insert'); END")
         var amended = fresh
         amended.domain = "updated.example.org"
         amended.received = 0
