@@ -231,7 +231,53 @@ metrics.add(target)
 for _ in 1...18 { metrics.add(directFlow) }
 check(metrics.targetReached == false, "below 95")
 metrics.add(directFlow)
-check(metrics.targetReached == true, "exact 95")
+check(metrics.targetReached == false && metrics.missingToExceed95 == 1, "exact 95 is not above")
+metrics.add(directFlow)
+check(metrics.targetReached == true && metrics.missingToExceed95 == 0, "above 95")
+var boundary = DomainCounts()
+boundary.eligible = 1521
+boundary.known = 1382
+check(boundary.missingToExceed95 == 63, "integer gap")
+boundary.known += 63
+check(boundary.targetReached == true, "above despite rounded 95.00")
+check(Flow.endpointName("198.18.0.1", "api.example.com") == "api.example.com", "endpoint over placeholder")
+check(Flow.endpointName("api.example.com", "other.example.com") == "api.example.com", "preserve direct name")
+var lateCache = DomainCache()
+var mapped = target
+mapped.ip = "::ffff:198.18.0.1"
+check(mapped.proxyRange, "mapped proxy")
+lateCache.apply(&mapped, now: 10)
+lateCache.remember(app: app, address: address, hint: dnsHint, ttl: 30, now: 11)
+lateCache.reconcile(&mapped, started: 10, now: 18)
+check(mapped.domainHint == dnsHint && mapped.domain.isEmpty, "late DNS on unchanged endpoint")
+check(!Rule(domain: dnsHint.name).matches(mapped), "late hint never authorizes a rule")
+var lateMiss = target
+lateCache.reconcile(&lateMiss, started: 8, now: 18)
+check(lateMiss.domainHint == nil, "late beyond two seconds")
+lateCache.reconcile(&lateMiss, started: 10, now: 41)
+check(lateMiss.domainHint == nil, "expired before report")
+lateMiss.app.key = "team:other:app"
+lateCache.reconcile(&lateMiss, started: 10, now: 18)
+check(lateMiss.domainHint == nil, "late evidence isolated by app")
+lateMiss = target
+lateMiss.trialID = UUID()
+lateCache.reconcile(&lateMiss, started: 10, now: 18)
+check(lateMiss.domainHint == nil, "no late evidence for trial")
+lateMiss = target
+lateMiss.ip = "64:ff9b::c612:1"
+lateCache.apply(&lateMiss, now: 18)
+check(lateMiss.domainHint == nil, "NAT64 is not mapped IPv4")
+lateCache.apply(&conflict, now: 19)
+lateCache.reconcile(&mapped, started: 10, now: 20)
+check(mapped.domainHint == nil, "withdraw conflicting hints across address forms")
+lateCache = DomainCache()
+lateCache.apply(&directFlow, now: 12)
+lateCache.reconcile(&mapped, started: 10, now: 28)
+check(mapped.domainHint?.origin == .priorFlow, "late system name on boundary")
+lateCache = DomainCache()
+lateMiss = target
+lateCache.reconcile(&lateMiss, started: 10, now: 21)
+check(lateMiss.domainHint == nil, "session reset")
 
 // A single IN question, a compressed owner, optional CNAME and AAAA.
 let qname = "api.example.com"

@@ -1,0 +1,22 @@
+name: macOS Swift checks
+on:
+  push:
+    branches: ['codex/macos-v*']
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run isolated tests
+        run: bash scripts/macos/test.sh
+      - name: Check extension and report tool
+        run: |
+          swiftc -swift-version 5 -target arm64-apple-macos15.0 -typecheck macos/Shared/*.swift macos/Filter/main.swift
+          swiftc -swift-version 5 -target arm64-apple-macos15.0 -typecheck macos/Shared/*.swift macos/Tests/DomainReport/main.swift
+      - name: Check client
+        run: swiftc -swift-version 5 -target arm64-apple-macos15.0 -typecheck macos/Shared/*.swift macos/App/*.swift

@@ -58,10 +58,16 @@ extension Flow {
         return name
     }
 
+    static func endpointName(_ existing: String, _ candidate: String) -> String {
+        hostname(existing) == nil && hostname(candidate) != nil ? candidate : existing
+    }
+
     var namedHost: String? { Self.hostname(domain) }
     var domainScope: DomainScope { DomainScope.classify(self) }
     var proxyRange: Bool {
-        guard let bytes = Prefix.address(ip), bytes.count == 4 else { return false }
+        guard let raw = Prefix.address(ip) else { return false }
+        let bytes = DomainCache.canonical(raw)
+        guard bytes.count == 4 else { return false }
         return bytes[0] == 198 && (bytes[1] == 18 || bytes[1] == 19)
     }
     var domainNote: String {
@@ -96,7 +102,10 @@ struct DomainCounts {
     static func ratio(_ n: Int, _ d: Int) -> String {
         d == 0 ? "—" : String(format: "%d/%d (%.2f%%)", n, d, 100 * Double(n) / Double(d))
     }
-    var targetReached: Bool? { eligible > 0 ? known * 100 >= eligible * 95 : nil }
+    var missingToExceed95: Int? {
+        eligible > 0 ? max(0, eligible * 95 / 100 + 1 - known) : nil
+    }
+    var targetReached: Bool? { missingToExceed95.map { $0 == 0 } }
 }
 
 // Queue-confined. Only direct OS names and matched DNS answers seed this cache.
@@ -108,12 +117,21 @@ struct DomainCache {
     }
     private struct Binding {
         var hint: DomainHint?
+        var observed: TimeInterval
         var expires: TimeInterval
     }
     private var entries = [Key: Binding]()
     private let limit: Int
     init(limit: Int = 4096) { self.limit = limit }
-    private func key(_ app: AppID, _ address: [UInt8]) -> Key? {
+    // Only IPv4-mapped IPv6 is an alias. Keep NAT64 and native IPv6 separate.
+    static func canonical(_ bytes: [UInt8]) -> [UInt8] {
+        if bytes.count == 16, bytes[10] == 255, bytes[11] == 255,
+           bytes.prefix(10).allSatisfy({ $0 == 0 }) { return Array(bytes.suffix(4)) }
+        return bytes
+    }
+
+    private func key(_ app: AppID, _ raw: [UInt8]) -> Key? {
+        let address = Self.canonical(raw)
         guard app.processOnly != true else { return nil }
         if !app.key.isEmpty { return Key(app: app.key, address: address) }
         guard let pid = app.pid, pid > 0, !app.path.isEmpty else { return nil }
@@ -122,13 +140,15 @@ struct DomainCache {
     mutating func remember(app: AppID, address: [UInt8], hint: DomainHint,
                            ttl: TimeInterval, now: TimeInterval) {
         guard ttl > 0, Flow.hostname(hint.name) == hint.name, DomainScope.routable(address), let key = key(app, address) else { return }
-        var item = Binding(hint: hint, expires: now + min(ttl, 300))
+        var item = Binding(hint: hint, observed: now, expires: now + min(ttl, 300))
         if let prior = entries[key], prior.expires > now {
             if prior.hint?.name != hint.name {
                 item.hint = nil
                 item.expires = max(prior.expires, item.expires)
             } else if prior.hint?.origin == .dnsAnswer && hint.origin == .priorFlow {
                 return
+            } else if prior.hint?.origin == hint.origin {
+                item.observed = prior.observed
             }
         }
         if entries.count >= limit && entries[key] == nil {
@@ -138,9 +158,24 @@ struct DomainCache {
         entries[key] = item
     }
 
+    // A report may arrive much later. Bound the evidence time, not the report time.
+    // Reuse only a unique, still-live answer for this app and address.
+    func reconcile(_ flow: inout Flow, started: TimeInterval, now: TimeInterval) {
+        guard flow.trialID == nil, flow.namedHost == nil, flow.domainScope == .eligible,
+              let address = Prefix.address(flow.ip), let key = key(flow.app, address),
+              let item = entries[key], item.expires > now else { return }
+        if let previous = flow.domainHint {
+            if previous.name != item.hint?.name { flow.domainHint = nil }
+            return
+        }
+        guard item.observed >= started, item.observed <= started + 2,
+              item.observed <= now else { return }
+        flow.domainHint = item.hint
+    }
+
     mutating func apply(_ flow: inout Flow, now: TimeInterval) {
         flow.domainHint = nil
-        guard flow.domainScope == .eligible, let address = Prefix.address(flow.ip),
+        guard flow.trialID == nil, flow.domainScope == .eligible, let address = Prefix.address(flow.ip),
               let key = key(flow.app, address) else { return }
         if let name = flow.namedHost {
             remember(app: flow.app, address: address, hint: DomainHint(name: name, origin: .priorFlow),

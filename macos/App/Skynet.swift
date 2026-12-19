@@ -109,7 +109,7 @@ struct Dashboard: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Label(model.status, systemImage: model.confirmed ? "shield.fill" : "eye")
                         .foregroundStyle(model.confirmed ? Color.green : .secondary)
-                    Text("Skynet 0.2.1  ·  Apple Silicon").font(.caption).foregroundStyle(.secondary)
+                    Text("Skynet 0.2.2  ·  Apple Silicon").font(.caption).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading).padding()
             }
         } detail: {
@@ -209,6 +209,9 @@ struct Dashboard: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Text("可归属域名  \(DomainCounts.ratio(metrics.known, metrics.eligible))").fontWeight(.medium)
+                        if let gap = metrics.missingToExceed95 {
+                            Text(gap == 0 ? "已超过 95%" : "超过 95% 还差 \(gap) 条").font(.caption)
+                        }
                         Spacer()
                         Text("全部扩展连接  \(DomainCounts.ratio(metrics.covered, metrics.total))")
                     }
