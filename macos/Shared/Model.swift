@@ -64,6 +64,12 @@ struct Flow: Codable, Identifiable, Equatable {
     var domainHint: DomainHint?
     var domainSchema: Int?
     var trialID: UUID?
+    // Compare the whole record so zero counters, metadata and terminal events
+    // remain distinct. Never suppress a close that may outlive its active row.
+    func needsDelivery(after previous: Flow?) -> Bool {
+        closed || self != previous
+    }
+
     var endpoint: String {
         let host = ip.isEmpty ? "地址未知" : ip.contains(":") ? "[\(ip)]" : ip
         return port > 0 ? "\(host):\(port)" : host

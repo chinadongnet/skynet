@@ -52,6 +52,25 @@ func run() throws {
         check(db.retention == .countOnly, "legacy default")
         try db.record([old, edge, fresh], now: now)
         check(try db.find("") == [fresh, edge, old], "legacy data")
+        // A replace would trip the insert trigger. Counters and search text
+        // must change in place even if their encoded length changes.
+        sql(lock, "CREATE TRIGGER no_reinsert BEFORE INSERT ON flows BEGIN SELECT RAISE(ABORT, 'unexpected insert'); END")
+        var amended = fresh
+        amended.domain = "updated.example.org"
+        amended.received = 0
+        try db.record([amended], now: now)
+        check(try db.find(amended.domain) == [amended], "updated payload and keywords")
+        amended.closed = true
+        try db.record([amended], now: now)
+        check(try db.find(amended.domain) == [amended], "same counters on close")
+        try db.record([fresh], now: now)
+        check(try db.find(amended.domain).isEmpty, "removed stale search words")
+        sql(lock, "DROP TRIGGER no_reinsert")
+        var rescheduled = fresh
+        rescheduled.start = old.start.addingTimeInterval(-1)
+        try db.record([rescheduled], now: now)
+        check(try db.find("") == [edge, old, rescheduled], "changed start reindexes the UUID")
+        try db.record([fresh], now: now)
         try db.setRetention(.day, now: now)
         check(try db.find("") == [fresh, edge], "inclusive cutoff")
         try db.record([old], now: now)

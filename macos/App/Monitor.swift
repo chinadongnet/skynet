@@ -269,7 +269,9 @@ final class Monitor: ObservableObject {
                 }
                 if self.notice == "已配置，等待扩展连接" { self.notice = "" }
                 if batch.lost > 0 { self.lost += batch.lost }
-                for flow in batch.flows { self.nextStorage[flow.id] = flow }
+                for flow in batch.flows where flow.needsDelivery(after: self.feed.active[flow.id]) {
+                    self.nextStorage[flow.id] = flow
+                }
                 self.feed.apply(batch.flows, snapshot: refresh)
                 // Decisions remain independent of table visibility and ordering.
                 if refresh || !sent.isEmpty || !self.pending.isEmpty ||
@@ -476,7 +478,7 @@ final class Monitor: ObservableObject {
                         guard !archived else { throw CocoaError(.fileReadCorruptFile) }
                         let db = try worker.database()
                         try db.expire()
-                        worker.dataset = try db.find("", limit: History.limit).map(TrafficEntry.init)
+                        worker.dataset = try db.mapRows("", limit: History.limit, transform: TrafficEntry.init)
                         worker.asOf = sampledAt
                         worker.activeStarts = active.mapValues(\.start)
                     }

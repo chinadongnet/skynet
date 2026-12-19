@@ -84,11 +84,12 @@ struct DomainCounts {
     var dnsHints = 0, priorHints = 0
     var excluded: [DomainScope: Int] = [:]
     mutating func add(_ f: Flow) {
-        let scope = f.domainScope
+        add(f, scope: f.domainScope, hasDirect: f.namedHost != nil)
+    }
+    mutating func add(_ f: Flow, scope: DomainScope, hasDirect: Bool) {
         guard scope != .snapshot else { return }
         total += 1
         if !f.domain.isEmpty { original += 1 }
-        let hasDirect = f.namedHost != nil
         if hasDirect { direct += 1 }
         guard scope == .eligible else { excluded[scope, default: 0] += 1; return }
         eligible += 1

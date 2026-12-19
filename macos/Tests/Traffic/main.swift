@@ -110,7 +110,13 @@ let many = (0..<613).map { _ -> Flow in var f = a; f.id = UUID(); return f }
 try db.clear()
 try db.record(many)
 let listings = try db.find("", limit: 10_000)
-let results = TrafficReport(listings.map(TrafficEntry.init), query: TrafficQuery(), now: now)
+var streamed = try db.mapRows("", limit: 10_000, transform: TrafficEntry.init)
+check(streamed.map(\.flow) == listings, "direct decode preserves order and content")
+let results = TrafficReport(streamed, query: TrafficQuery(), now: now)
+streamed.removeAll()
+check(results.entries.first?.flow == listings.first && results.entries.last?.flow == listings.last,
+      "match indices retain their immutable snapshot")
+print("match slot bytes=\(MemoryLayout<Int>.stride) entry bytes=\(MemoryLayout<TrafficEntry>.stride)")
 check(results.pages == 7 && results.page(6).count == 13, "last partial page")
 check(results.page(-1).isEmpty && results.page(7).isEmpty, "out of bounds")
 let ids = (0..<results.pages).flatMap { results.page($0).map { $0.id.uuidString } }
@@ -229,6 +235,29 @@ do {
 }
 
 
+do {
+    var missing = a
+    missing.received = nil
+    missing.sent = nil
+    var zero = missing
+    zero.received = 0
+    zero.sent = 0
+    check(missing.needsDelivery(after: nil), "first delivery")
+    check(zero.needsDelivery(after: missing), "zero is a valid first report")
+    check(!zero.needsDelivery(after: zero), "identical counters skipped")
+    var changed = zero
+    changed.domain = "changed.example.org"
+    check(changed.needsDelivery(after: zero), "same counters, new host")
+    changed = zero
+    changed.closed = true
+    check(changed.needsDelivery(after: zero), "equal counters do not hide a close")
+    check(changed.needsDelivery(after: nil), "terminal without active row")
+    var baseline = DomainCounts()
+    for item in snapshot where item.source == .network { baseline.add(item.flow) }
+    check(baseline.direct == all.domains.direct && baseline.eligibleDirect == all.domains.eligibleDirect &&
+          baseline.dnsHints == all.domains.dnsHints && baseline.excluded == all.domains.excluded,
+          "cached evidence has same classification as raw flows")
+}
 print("PASS \(checks) traffic checks")
 
 if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--read-only" {

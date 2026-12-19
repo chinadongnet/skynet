@@ -52,8 +52,10 @@ struct TrafficEntry {
     let origin: NameSource
     let keywords: String
     let source: TrafficSource
+    let scope: DomainScope
     init(_ flow: Flow) {
         self.flow = flow
+        scope = flow.domainScope
         source = flow.trialID != nil ? .trials : flow.direction == "未知" ? .snapshots : .network
         if let name = flow.namedHost {
             host = name
@@ -144,8 +146,20 @@ struct TrafficTotal: Identifiable {
     }
 }
 
+// Keep the immutable dataset shared with the worker. Filtering stores one Int
+// per match and preserves the order used for paging and export.
+struct TrafficMatches: RandomAccessCollection {
+    private let snapshot: [TrafficEntry]
+    private var positions = [Int]()
+    init(_ snapshot: [TrafficEntry] = []) { self.snapshot = snapshot }
+    var startIndex: Int { positions.startIndex }
+    var endIndex: Int { positions.endIndex }
+    subscript(index: Int) -> TrafficEntry { snapshot[positions[index]] }
+    fileprivate mutating func include(_ index: Int) { positions.append(index) }
+}
+
 struct TrafficReport {
-    var entries = [TrafficEntry]()
+    private(set) var entries = TrafficMatches()
     var groups = [TrafficTotal]()
     var domains = DomainCounts()
     var total = TrafficTotal(key: TrafficKey(id: "all", label: "合计", detail: ""))
@@ -169,7 +183,8 @@ struct TrafficReport {
         let text = q.term.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let port = Int(q.port)
         var map = [String: TrafficTotal]()
-        for item in snapshot {
+        entries = TrafficMatches(snapshot)
+        for (index, item) in snapshot.enumerated() {
             let f = item.flow
             guard item.source == q.source, f.start >= start, f.start < end,
                   port == nil || f.port == port,
@@ -186,11 +201,13 @@ struct TrafficReport {
             let key = item.key(q.group, calendar: calendar)
             guard q.focus == nil || q.focus == key else { continue }
             map[key.id, default: TrafficTotal(key: key)].add(item, state: state)
-            entries.append(item)
+            entries.include(index)
             total.add(item, state: state)
-            if item.source == .network { domains.add(f) }
+            if item.source == .network {
+                domains.add(f, scope: item.scope, hasDirect: item.origin == .direct || item.origin == .query)
+            }
         }
-        maxVolume = map.values.map(\.volume).max() ?? 0
+        maxVolume = map.values.lazy.map(\.volume).max() ?? 0
         groups = map.values.sorted {
             let a = $0.value(q.order), b = $1.value(q.order)
             if a != b { return a > b }
