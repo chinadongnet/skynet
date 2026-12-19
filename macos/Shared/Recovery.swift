@@ -1,5 +1,8 @@
 import Foundation
 
+// Unknown preferences must not imply that local observation is authorized to start.
+enum CaptureSource { case checking, local, system }
+
 // Time is monotonic. Old timeouts and callbacks cannot mutate a newer session.
 struct Recovery {
     private(set) var failures = 0

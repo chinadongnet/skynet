@@ -70,7 +70,7 @@ struct Dashboard: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Label(model.status, systemImage: model.confirmed ? "shield.fill" : "eye")
                         .foregroundStyle(model.confirmed ? Color.green : .secondary)
-                    Text("Skynet 0.1.5  ·  Apple Silicon").font(.caption).foregroundStyle(.secondary)
+                    Text("Skynet 0.1.6  ·  Apple Silicon").font(.caption).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading).padding()
             }
         } detail: {
@@ -80,6 +80,13 @@ struct Dashboard: View {
                         Text(model.error.isEmpty ? model.notice : model.error).textSelection(.enabled)
                         Spacer()
                         Button("关闭") { model.error = ""; model.notice = "" }
+                    }.padding(10).background(.orange.opacity(0.12))
+                }
+                if !model.preferenceIssue.isEmpty {
+                    HStack {
+                        Text(model.preferenceIssue).textSelection(.enabled)
+                        Spacer()
+                        Button("重新读取") { model.filter.load() }
                     }.padding(10).background(.orange.opacity(0.12))
                 }
                 if model.configured && !model.online && !model.connectionIssue.isEmpty {
@@ -214,6 +221,7 @@ struct Dashboard: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text("\(rows.count) 条连接").font(.title2.bold()).monospacedDigit()
                 Text(model.online ? "系统过滤扩展 · 每秒更新收发字节" :
+                        model.source == .checking ? "正在读取过滤配置，暂不采集本地快照" :
                         model.configured ? "正在等待扩展，未确认拦截状态" : "只读快照 · 每 2 秒刷新，不拦截，暂无字节统计")
                     .foregroundStyle(.secondary).font(.callout)
             }
@@ -239,7 +247,7 @@ struct Dashboard: View {
                         Button(model.configured && !model.online ? "修复连接" : "安装并启用扩展") { model.filter.activate() }
                         Button("停用") { model.filter.disable() }
                         Button("卸载扩展") { model.filter.disable(remove: true) }
-                    }
+                    }.disabled(model.source == .checking)
                     if model.configured && !model.online {
                         Text("客户端构建 \(Config.build) · 请检查「系统设置 → 通用 → 登录项与扩展 → 网络扩展」中的 SkynetFilter。「修复连接」将重新申请启用内置扩展并保存过滤配置，恢复后只观察。")
                     }
