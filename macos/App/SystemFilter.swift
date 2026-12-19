@@ -25,20 +25,12 @@ final class SystemFilter: NSObject, OSSystemExtensionRequestDelegate {
         super.init()
         NotificationCenter.default.addObserver(self, selector: #selector(changed),
             name: .NEFilterConfigurationDidChange, object: nil)
-        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(woke),
-            name: NSWorkspace.didWakeNotification, object: nil)
     }
 
     @objc private func changed(_ notification: Notification) {
         DispatchQueue.main.async { self.load() }
     }
 
-    @objc private func woke(_ notification: Notification) {
-        DispatchQueue.main.async {
-            if self.lastEnabled == true { self.configured(true) }
-            self.load()
-        }
-    }
     var available: Bool { !Config.team.isEmpty }
 
     func load() {

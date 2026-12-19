@@ -5,6 +5,12 @@ private final class Worker {
     let queue = DispatchQueue(label: "dev.skynet.storage", qos: .utility)
     var observer = Observer()
     var history: History?
+    var buffer = HistoryBuffer()
+    func commit() throws {
+        guard !buffer.pending.isEmpty else { return }
+        let db = try database()
+        try buffer.drain { try db.record($0) }
+    }
     var dataset: [TrafficEntry]?
     var asOf = Date()
     func database() throws -> History {
@@ -28,6 +34,13 @@ final class Monitor: ObservableObject {
     @Published var pageIndex = 0
     @Published var querying = false
     @Published var exporting = false
+    @Published var storageBusy = false
+    @Published var retention: HistoryRetention?
+    @Published var archiveName: String?
+    @Published var storageIssue = ""
+    @Published private var capture = CaptureState()
+    private var subscriptions = [NSObjectProtocol]()
+    private var termination: NSObjectProtocol?
     var history: [Flow] { report.page(pageIndex) }
     @Published var policy = Policy()
     @Published var configured = false
@@ -74,6 +87,7 @@ final class Monitor: ObservableObject {
         trialStatus = trial.status
     }
     var status: String {
+        if capture.paused { return "已暂停采样" }
         if testing { return "隔离验收" }
         if !configured { return "本地观察" }
         if !online { return "扩展未连接" }
@@ -97,11 +111,49 @@ final class Monitor: ObservableObject {
             self.live = []
             self.pulse()
         }
+        watchSession()
+        flush(maintenance: true)
         filter.load()
         let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in self?.pulse() }
         RunLoop.main.add(t, forMode: .common)
         timer = t
         pulse()
+    }
+    private func watchSession() {
+        let center = NSWorkspace.shared.notificationCenter
+        let events: [(Notification.Name, CaptureState.Event)] = [
+            (NSWorkspace.willSleepNotification, .sleep), (NSWorkspace.didWakeNotification, .wake),
+            (NSWorkspace.sessionDidResignActiveNotification, .resign),
+            (NSWorkspace.sessionDidBecomeActiveNotification, .activate)
+        ]
+        for (name, event) in events {
+            subscriptions.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                guard let self, self.capture.transition(event) else { return }
+                self.generation += 1
+                self.filter.disconnect()
+                self.reset()
+                self.flush(maintenance: true)
+                self.worker.queue.async { [worker = self.worker] in worker.observer = Observer() }
+                if !self.capture.paused {
+                    self.filter.load()
+                    self.pulse()
+                }
+            })
+        }
+        termination = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
+                                                              object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            self.timer?.invalidate()
+            self.flush()
+            let done = DispatchSemaphore(value: 0)
+            self.worker.queue.async { done.signal() }
+            _ = done.wait(timeout: .now() + 2)
+        }
+    }
+    deinit {
+        for token in subscriptions { NSWorkspace.shared.notificationCenter.removeObserver(token) }
+        if let termination { NotificationCenter.default.removeObserver(termination) }
+        timer?.invalidate()
     }
     func reconnect() {
         guard configured, !online else { return }
@@ -122,8 +174,9 @@ final class Monitor: ObservableObject {
         live = []
     }
     private func pulse() {
+        guard !capture.paused else { return }
         tick += 1
-        if tick % 4 == 0 { flush() }
+        if tick % 4 == 0 { flush(maintenance: tick % 120 == 0) }
         if configured {
             let sent = answers
             filter.poll(policy: trial?.policy ?? policy, answers: sent) { [weak self] batch, refresh in
@@ -225,14 +278,99 @@ final class Monitor: ObservableObject {
             ruleError = ""
         } catch { ruleError = error.localizedDescription }
     }
-    private func flush() {
-        guard !nextStorage.isEmpty else { return }
+    private func flush(maintenance: Bool = false) {
         let rows = Array(nextStorage.values)
-        nextStorage.removeAll()
+        nextStorage.removeAll(keepingCapacity: true)
         worker.queue.async { [worker] in
-            do { try worker.database().record(rows) }
-            catch { DispatchQueue.main.async { self.error = error.localizedDescription } }
+            let dropped = worker.buffer.stage(rows)
+            if dropped > 0 { DispatchQueue.main.async { self.lost += dropped } }
+            guard maintenance || !worker.buffer.pending.isEmpty else { return }
+            do {
+                let db = try worker.database()
+                try worker.commit()
+                if maintenance && rows.isEmpty { try db.expire() }
+                let saved = db.retention
+                DispatchQueue.main.async {
+                    if self.retention != saved { self.retention = saved }
+                    if !self.storageIssue.isEmpty { self.storageIssue = "" }
+                }
+            } catch {
+                let count = worker.buffer.pending.count
+                DispatchQueue.main.async {
+                    self.storageIssue = "历史存储暂不可用，待写 \(count) 条，将自动重试。\(error.localizedDescription)"
+                }
+            }
         }
+    }
+
+    func applyRetention(_ value: HistoryRetention) {
+        guard !storageBusy, retention != nil, value != retention else { return }
+        storageBusy = true
+        flush()
+        worker.queue.async { [worker] in
+            do {
+                try worker.database().setRetention(value)
+                DispatchQueue.main.async {
+                    self.retention = value
+                    self.storageBusy = false
+                    if self.selectedPage?.usesReport == true && self.archiveName == nil { self.query(reload: true) }
+                }
+            } catch {
+                DispatchQueue.main.async { self.storageBusy = false; self.error = error.localizedDescription }
+            }
+        }
+    }
+
+    func saveArchive(_ url: URL) {
+        guard !storageBusy else { return }
+        storageBusy = true
+        flush()
+        worker.queue.async { [worker] in
+            do {
+                try worker.commit()
+                let db = try worker.database()
+                try db.expire()
+                let flows = try db.find("", limit: History.limit)
+                try HistoryArchive(savedAt: Date(), flows: flows).save(url)
+                DispatchQueue.main.async {
+                    self.storageBusy = false
+                    self.notice = "已归档 \(flows.count) 条连接，当前历史保持不变。"
+                }
+            } catch {
+                DispatchQueue.main.async { self.storageBusy = false; self.error = error.localizedDescription }
+            }
+        }
+    }
+
+    func openArchive(_ url: URL) {
+        guard !storageBusy else { return }
+        storageBusy = true
+        DispatchQueue.global(qos: .utility).async {
+            do {
+                let snapshot = try HistoryArchive.open(url)
+                let entries = snapshot.flows.map(TrafficEntry.init)
+                DispatchQueue.main.async {
+                    self.storageBusy = false
+                    guard self.selectedPage == .settings else { return }
+                    self.releaseReport()
+                    self.archiveName = url.lastPathComponent
+                    self.worker.queue.async { [worker = self.worker] in
+                        worker.dataset = entries
+                        worker.asOf = snapshot.savedAt
+                    }
+                    self.criteria = TrafficQuery()
+                    self.selectedPage = .history
+                }
+            } catch {
+                DispatchQueue.main.async { self.storageBusy = false; self.error = error.localizedDescription }
+            }
+        }
+    }
+
+    func closeArchive() {
+        releaseReport()
+        criteria = TrafficQuery()
+        query(reload: true)
     }
     // Hold a stable snapshot across pages, drill-downs and exports. Reads and aggregation
     // stay on the storage queue. Ignore stale search responses after filter changes.
@@ -241,7 +379,8 @@ final class Monitor: ObservableObject {
         let version = queryVersion, filter = criteria
         pageIndex = 0
         querying = true
-        if reload {
+        let archived = archiveName != nil
+        if reload && !archived {
             flush()
             worker.queue.async { [worker] in worker.dataset = nil }
         }
@@ -250,7 +389,10 @@ final class Monitor: ObservableObject {
             self.worker.queue.async { [worker = self.worker] in
                 do {
                     if worker.dataset == nil {
-                        worker.dataset = try worker.database().find("", limit: 10_000).map(TrafficEntry.init)
+                        guard !archived else { throw CocoaError(.fileReadCorruptFile) }
+                        let db = try worker.database()
+                        try db.expire()
+                        worker.dataset = try db.find("", limit: History.limit).map(TrafficEntry.init)
                         worker.asOf = Date()
                     }
                     let result = TrafficReport(worker.dataset ?? [], query: filter, now: worker.asOf)
@@ -273,6 +415,7 @@ final class Monitor: ObservableObject {
     }
 
     func releaseReport() {
+        archiveName = nil
         queryVersion += 1
         querying = false
         report = TrafficReport()
@@ -297,11 +440,16 @@ final class Monitor: ObservableObject {
     }
 
     func clearHistory() {
-        nextStorage.removeAll()
+        guard archiveName == nil, !storageBusy else { return }
+        flush()
         releaseReport()
         pageIndex = 0
         worker.queue.async {
-            do { try self.worker.database().clear() }
+            do {
+                try self.worker.database().clear()
+                self.worker.buffer = HistoryBuffer()
+                DispatchQueue.main.async { self.storageIssue = "" }
+            }
             catch { DispatchQueue.main.async { self.error = error.localizedDescription } }
         }
     }

@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 // Explicitly use the property wrapper on both the macOS 26 and 27 SDKs.
 typealias ViewState<Value> = SwiftUI.State<Value>
@@ -69,7 +70,7 @@ struct Dashboard: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Label(model.status, systemImage: model.confirmed ? "shield.fill" : "eye")
                         .foregroundStyle(model.confirmed ? Color.green : .secondary)
-                    Text("Skynet 0.1.4  ·  Apple Silicon").font(.caption).foregroundStyle(.secondary)
+                    Text("Skynet 0.1.5  ·  Apple Silicon").font(.caption).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading).padding()
             }
         } detail: {
@@ -97,6 +98,9 @@ struct Dashboard: View {
                         Spacer()
                         Button("关闭") { model.ruleError = "" }
                     }.padding(10)
+                }
+                if !model.storageIssue.isEmpty {
+                    Text(model.storageIssue).foregroundStyle(.orange).textSelection(.enabled)
                 }
                 if model.lost > 0 { Text("负载过高，已有 \(model.lost) 次流事件未完整记录。").foregroundStyle(.orange) }
                 switch model.selectedPage ?? .live {
@@ -145,7 +149,9 @@ struct Dashboard: View {
                     Button("下一页") { model.pageIndex += 1 }
                         .disabled(model.querying || model.pageIndex + 1 >= model.report.pages)
                     Spacer()
-                    Button("清空全部历史", role: .destructive) { clear = true }
+                    if model.archiveName == nil {
+                        Button("清空全部历史", role: .destructive) { clear = true }.disabled(model.storageBusy)
+                    }
                 }.padding(.horizontal).padding(.bottom, 10)
             } else {
                 liveHeader(rows)
@@ -195,10 +201,10 @@ struct Dashboard: View {
                         model.draft = Rule(appKey: flow.app.key, appName: flow.app.name,
                                            network: flow.ip, port: flow.port > 0 ? flow.port : nil,
                                            transport: flow.transport, direction: flow.direction == "未知" ? "" : flow.direction)
-                    }
+                    }.disabled(model.archiveName != nil)
                 }.padding()
             } else {
-                Text("选择连接可查看签名和路径，或创建规则。").foregroundStyle(.secondary).padding(12)
+                Text(model.archiveName == nil ? "选择连接可查看签名和路径，或创建规则。" : "归档只读，选择连接可查看详情。").foregroundStyle(.secondary).padding(12)
             }
         }
     }
@@ -264,11 +270,58 @@ struct Dashboard: View {
                 }.disabled(!model.rulesReadable || model.testing)
                 Text("仅在「规则与询问」已生效时适用。失联后待决定和未匹配连接放行。短时模式最多延续至最后通信后 60 秒，切换用户或重连后结束。")
             }
+            StorageSettings(model: model, clear: $clear)
             Section("启动与隐私") {
                 Toggle("登录时启动", isOn: Binding(get: { model.login }, set: { _ in model.toggleLogin() }))
                 Text("仅在本机保存连接元数据。对带查询名的 UDP/53 连接，在内存中提取首个应答的地址与有效期，不保存报文。≈ 表示推断域名，仅用于显示、搜索与统计。关闭窗口后可在菜单栏打开 Skynet。")
-                Button("清空历史记录") { clear = true }
             }
         }.formStyle(.grouped)
+    }
+}
+
+private struct StorageSettings: View {
+    @ObservedObject var model: Monitor
+    @Binding var clear: Bool
+    @ViewState private var pending: HistoryRetention?
+    var body: some View {
+        Section("连接历史与归档") {
+            if let saved = model.retention {
+                Picker("保留周期", selection: Binding(get: { saved }, set: { value in
+                    guard saved != value else { return }
+                    if value != .countOnly && (saved == .countOnly || value.rawValue < saved.rawValue) {
+                        pending = value
+                    } else { model.applyRetention(value) }
+                })) {
+                    ForEach(HistoryRetention.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+            } else { Text("正在读取历史存储设置…") }
+            Text("最多保存最近 10,000 条。按连接开始时间计算，每天为 24 小时。达到任一限制就清理，已保存的归档文件不受影响。")
+            HStack {
+                Button("保存全部历史归档…") {
+                    let panel = NSSavePanel()
+                    panel.allowedContentTypes = [.json]
+                    panel.nameFieldStringValue = "Skynet-History-\(Int(Date().timeIntervalSince1970)).json"
+                    panel.message = "包含所有来源的应用标识、路径、域名和 IP，未加密。请选择受信任的位置。"
+                    if panel.runModal() == .OK, let url = panel.url { model.saveArchive(url) }
+                }.disabled(model.retention == nil)
+                Button("只读打开归档…") {
+                    let panel = NSOpenPanel()
+                    panel.allowedContentTypes = [.json]
+                    panel.allowsMultipleSelection = false
+                    if panel.runModal() == .OK, let url = panel.url { model.openArchive(url) }
+                }
+                Spacer()
+                Button("清空历史记录", role: .destructive) { clear = true }
+                if model.storageBusy { ProgressView().controlSize(.small) }
+            }
+        }
+        .disabled(model.storageBusy)
+        .alert("缩短历史保留周期？", isPresented: Binding(get: { pending != nil },
+                set: { if !$0 { pending = nil } }), presenting: pending) { value in
+            Button("取消", role: .cancel) {}
+            Button("应用并清理", role: .destructive) { model.applyRetention(value) }
+        } message: { value in
+            Text("将立即删除开始时间早于 \(value.rawValue) 天前的所有来源记录。此操作无法撤销。如需保留，请先取消并保存归档。")
+        }
     }
 }
