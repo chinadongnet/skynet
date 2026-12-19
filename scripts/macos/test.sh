@@ -24,3 +24,6 @@ swiftc -swift-version 5 -target arm64-apple-macos15.0 -module-cache-path "$out/c
   macos/Shared/*.swift macos/App/{History,Traffic,Acceptance,Monitor,SystemFilter}.swift \
   macos/Tests/Startup/main.swift -o "$out/startup-tests"
 "$out/startup-tests"
+swiftc -swift-version 5 -parse-as-library -target arm64-apple-macos15.0 -module-cache-path "$out/cache" \
+  macos/App/HTTPDiagnostics.swift macos/Tests/Diagnostics/main.swift -o "$out/diagnostic-tests"
+"$out/diagnostic-tests"

@@ -21,6 +21,14 @@ class ReleaseTests(unittest.TestCase):
         self.assertTrue(self.next_files[release.LOG].endswith(
             self.files[release.LOG].split("\n## ", 1)[1]))
 
+    def test_planned_milestone(self):
+        self.assertTrue(release.adjacent("0.1.9", "0.2.0"))
+        self.assertTrue(release.adjacent("0.1.9", "0.1.10"))
+        self.assertFalse(release.adjacent("0.1.8", "0.2.0"))
+        self.assertFalse(release.adjacent("0.2.0", "0.3.0"))
+        with self.assertRaises(ValueError):
+            release.advance(self.files, ["测试", "无", "无"], "0.9.0")
+
     def test_same_pr_can_update_notes(self):
         files = self.next_files.copy()
         files[release.LOG] = files[release.LOG].replace("更新测试", "补充验证结果", 1)
