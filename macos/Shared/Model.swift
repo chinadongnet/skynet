@@ -209,6 +209,7 @@ struct Batch: Codable {
     var trialID: UUID?
 }
 @objc(SkynetFilterChannel) protocol FilterChannel {
+    func keepObservationAlive()
     func exchange(_ data: Data, reply: @escaping (Data) -> Void)
 }
 enum Config {

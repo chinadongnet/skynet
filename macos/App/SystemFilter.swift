@@ -14,6 +14,7 @@ class SystemFilter: NSObject, OSSystemExtensionRequestDelegate {
     private var finding = ""
     private var removing = false
     private var client: NSXPCConnection?
+    private var heartbeat: ObservationHeartbeat?
     private let attribution = HostAttribution()
     var preferenceIssue: (String) -> Void = { _ in }
     var diagnostic: (String) -> Void = { _ in }
@@ -196,6 +197,7 @@ class SystemFilter: NSObject, OSSystemExtensionRequestDelegate {
     }
 
     private func closeClient() {
+        heartbeat = nil
         client?.invalidationHandler = nil
         client?.interruptionHandler = nil
         client?.invalidate()
@@ -222,6 +224,7 @@ class SystemFilter: NSObject, OSSystemExtensionRequestDelegate {
     func poll(policy: Policy, answers: [UUID: Bool], receive: @escaping (Batch?, Bool) -> Void) {
         guard request == nil, !writing, let id = recovery.begin(now: now) else { return }
         let snapshot = recovery.needsSnapshot
+        if snapshot || policy.enabled || policy.trial != nil { heartbeat = nil }
         let request = Request(policy: snapshot ? Policy() : policy, decisions: snapshot ? [:] : answers,
                               refresh: snapshot)
         guard let data = try? JSONEncoder().encode(request) else {
@@ -271,6 +274,16 @@ class SystemFilter: NSObject, OSSystemExtensionRequestDelegate {
                     self.failed(id, reason: "扩展初始快照不完整", receive: receive)
                     return
                 }
+                if !policy.enabled, policy.trial == nil, !result.enabled, result.trialID == nil,
+                   let connection = self.client {
+                    if self.heartbeat == nil {
+                        self.heartbeat = ObservationHeartbeat { [weak connection] in
+                            let proxy = connection?.remoteObjectProxyWithErrorHandler { _ in }
+                            (proxy as? FilterChannel)?.keepObservationAlive()
+                        }
+                    }
+                    self.heartbeat?.acknowledged()
+                } else { self.heartbeat = nil }
                 self.finding = ""
                 self.inspection = nil
                 self.diagnostic("")

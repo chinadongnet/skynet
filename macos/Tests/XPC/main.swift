@@ -4,6 +4,8 @@ import Foundation
 final class Probe: NSObject, NSXPCListenerDelegate, FilterChannel {
     private let queue = DispatchQueue(label: "dev.skynet.test.session")
     private var connected = false
+    let ping = DispatchSemaphore(value: 0)
+    func keepObservationAlive() { ping.signal() }
     func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
         connection.exportedInterface = NSXPCInterface(with: FilterChannel.self)
         connection.exportedObject = self
@@ -46,8 +48,33 @@ let cases: [(Policy, Bool, Outcome?)] = [
     (Policy(enabled: true, rules: [deny, deny]), false, nil),
     (Policy(), true, .monitor)
 ]
+func verifyHeartbeat() {
+    func allowed(_ policy: Policy = Policy(), connection: Bool = true,
+                 user: Bool = true, online: Bool = true, age: Duration = .seconds(2)) -> Bool {
+        ObservationLease.permits(policy: policy, sameConnection: connection, sameUser: user,
+                                 online: online, sinceExchange: age)
+    }
+    precondition(allowed() && !allowed(Policy(enabled: true)))
+    precondition(!allowed(Policy(trial: TrialScope(id: UUID(), pid: 42))))
+    precondition(!allowed(connection: false) && !allowed(user: false) && !allowed(online: false))
+    precondition(allowed(age: .seconds(14)) && !allowed(age: .seconds(15)))
+    var heartbeat: ObservationHeartbeat? = ObservationHeartbeat { api.keepObservationAlive() }
+    // Regular replies postpone the timer. The main queue then stalls for longer
+    // than the extension's normal 3 second session timeout.
+    for _ in 0..<3 {
+        heartbeat?.acknowledged()
+        precondition(probe.ping.wait(timeout: .now() + 0.45) == .timedOut)
+    }
+    heartbeat?.acknowledged()
+    Thread.sleep(forTimeInterval: 3.6)
+    for _ in 0..<3 { precondition(probe.ping.wait(timeout: .now()) == .success) }
+    heartbeat = nil
+    precondition(probe.ping.wait(timeout: .now() + 1) == .timedOut)
+    print("PASS observation heartbeat during main queue stall, scope, expiry and cancellation")
+    exit(0)
+}
 func exchange(_ i: Int) {
-    guard i < cases.count else { print("PASS XPC: \(i) isolated policy exchanges"); exit(0) }
+    guard i < cases.count else { print("PASS XPC: \(i) isolated policy exchanges"); DispatchQueue.main.async { verifyHeartbeat() }; return }
     let (policy, refresh, outcome) = cases[i]
     let data = try! JSONEncoder().encode(Request(policy: policy, decisions: [:], refresh: refresh))
     api.exchange(data) { result in
@@ -60,5 +87,5 @@ func exchange(_ i: Int) {
     }
 }
 exchange(0)
-DispatchQueue.global().asyncAfter(deadline: .now() + 5) { exit(3) }
+DispatchQueue.global().asyncAfter(deadline: .now() + 15) { exit(3) }
 dispatchMain()

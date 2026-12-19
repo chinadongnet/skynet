@@ -113,6 +113,8 @@ struct TrafficControls: View {
 }
 
 struct TrafficView: View {
+    @ViewState private var groupIndex = 0
+    private var page: Int { min(groupIndex, model.report.groupPages - 1) }
     @ObservedObject var model: Monitor
     private var total: TrafficTotal { model.report.total }
     private func metric(_ label: String, _ value: String, _ note: String, _ color: Color) -> some View {
@@ -150,22 +152,32 @@ struct TrafficView: View {
                     ForEach(TrafficOrder.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }.frame(width: 155)
             }.padding()
-            results
-            Text("按连接开始时间归组，流量为每条连接最近一次累计值。— 表示暂无报告。")
-                .font(.caption).foregroundStyle(.secondary).padding(12)
+            results.id(page)
+                .onChange(of: model.criteria) { groupIndex = 0 }
+                .onChange(of: model.report.asOf) { groupIndex = 0 }
+            HStack {
+                Text("按连接开始时间归组，流量为每条连接最近一次累计值。— 表示暂无报告。")
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                if model.report.groupPages > 1 {
+                    Button("上一页") { groupIndex = page - 1 }.disabled(model.querying || page == 0)
+                    Text("\(page + 1) / \(model.report.groupPages)").monospacedDigit()
+                    Button("下一页") { groupIndex = page + 1 }
+                        .disabled(model.querying || page + 1 >= model.report.groupPages)
+                }
+            }.padding(12)
         }
     }
     private var results: some View {
         let maxVolume = model.report.maxVolume
-        return Table(model.report.groups) {
+        return Table(model.report.groupPage(page)) {
             TableColumn(model.report.query.group.rawValue) { group in
                 VStack(alignment: .leading, spacing: 4) {
                     Text(group.key.label).lineLimit(1).help(group.key.label + "\n" + group.key.detail)
                     if maxVolume > 0 && group.volume > 0 {
-                        GeometryReader { bounds in
-                            Capsule().fill(.blue.opacity(0.65))
-                                .frame(width: max(1, bounds.size.width * Double(group.volume) / Double(maxVolume)))
-                        }.frame(height: 3).help("收发总量相对最大分组的比例")
+                        Capsule().fill(.blue.opacity(0.65)).frame(height: 3)
+                            .scaleEffect(x: Double(group.volume) / Double(maxVolume), y: 1, anchor: .leading)
+                            .help("收发总量相对最大分组的比例")
                     }
                 }.padding(.vertical, 4)
             }.width(min: 145, ideal: 230)

@@ -20,7 +20,7 @@ if signed and (not re.fullmatch(r"[A-Z0-9]{10}", team) or signer in ("", "-")):
 app_id = "dev.skynet.firewall"
 ext_id = app_id + ".filter"
 group = team + "." + app_id + ".ipc"
-build_number = "9"
+build_number = "10"
 service = group + ".b" + build_number
 
 def run(*args):
@@ -35,7 +35,7 @@ def bundle(path, identifier, executable, extension=False):
     (contents / "MacOS").mkdir(parents=True)
     shutil.copy2(build / executable, contents / "MacOS" / executable)
     info = dict(CFBundleIdentifier=identifier, CFBundleExecutable=executable,
-                CFBundleName=executable, CFBundleVersion=build_number, CFBundleShortVersionString="0.1.7",
+                CFBundleName=executable, CFBundleVersion=build_number, CFBundleShortVersionString="0.1.8",
                 CFBundleInfoDictionaryVersion="6.0", LSMinimumSystemVersion="15.0",
                 CFBundlePackageType="SYSX" if extension else "APPL", SkynetTeam=team)
     if extension:

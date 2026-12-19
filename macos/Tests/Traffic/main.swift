@@ -119,6 +119,22 @@ check(results.total.received == 61_300 && results.total.sent == 3065, "whole sna
 check(String(decoding: results.csv(summary: false), as: UTF8.self).components(separatedBy: "\r\n").count == 615, "all 613 rows")
 try db.clear()
 check(try db.find("").isEmpty && results.page(0).count == 100, "independent snapshot")
+let distinctApps = (0..<25).map { i -> TrafficEntry in
+    var row = a
+    row.id = UUID()
+    row.app = AppID(name: "Example-\(i)", key: "example-\(i)")
+    return TrafficEntry(row)
+}
+let grouped = TrafficReport(distinctApps, query: TrafficQuery(), now: now)
+check(grouped.groupPages == 3 && grouped.groupPage(2).count == 1, "partial group page")
+check(grouped.groupPage(-1).isEmpty && grouped.groupPage(3).isEmpty, "invalid group pages")
+check((0..<grouped.groupPages).flatMap { grouped.groupPage($0).map(\.id) } == grouped.groups.map(\.id),
+      "no missing or repeated groups")
+check(TrafficReport().groupPages == 1 && TrafficReport().groupPage(0).isEmpty, "empty groups")
+check(TrafficReport(Array(distinctApps.prefix(12)), query: TrafficQuery(), now: now).groupPages == 1,
+      "exact boundary")
+check(String(decoding: grouped.csv(summary: true), as: UTF8.self).components(separatedBy: "\r\n").count == 27,
+      "all summary rows exported across pages")
 print("PASS \(checks) traffic checks")
 
 if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--read-only" {
@@ -131,6 +147,8 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--read-only" {
     for mode in TrafficGroup.allCases {
         let r = TrafficReport(dataset, query: TrafficQuery(group: mode), now: began)
         check(r.total.count == prod.count, "device scope")
+        check((0..<r.groupPages).flatMap { r.groupPage($0).map(\.id) } == r.groups.map(\.id),
+              "device group paging")
         check(r.groups.reduce(0) { $0 + $1.received } == prod.reduce(UInt128(0)) { $0 + UInt128($1.received ?? 0) }, "device rx")
         check(r.groups.reduce(0) { $0 + $1.sent } == prod.reduce(UInt128(0)) { $0 + UInt128($1.sent ?? 0) }, "device tx")
         check((0..<r.pages).flatMap { r.page($0).map(\.id) } == prod.map(\.id), "device paging")
