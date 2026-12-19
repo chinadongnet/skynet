@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import ServiceManagement
 
 private final class Worker {
@@ -26,8 +27,71 @@ private final class Worker {
     }
 }
 
+// Separate subscribers: changes to byte counters must not invalidate the
+// entire scene, menu, history, charts, settings, or rule editor.
+final class LiveCount: ObservableObject {
+    @Published var value = 0
+}
+
+final class LiveFeed: ObservableObject {
+    let count = LiveCount()
+    let objectWillChange = ObservableObjectPublisher()
+    private var visible = false
+    private var dirty = false
+    private var order: [UUID]?
+    private var cached: [Flow]?
+    private(set) var active = [UUID: Flow]()
+
+    var rows: [Flow] {
+        if let cached { return cached }
+        let result: [Flow]
+        if let order {
+            result = order.compactMap { active[$0] }
+        } else {
+            result = active.values.sorted(by: History.newer)
+            order = result.map(\.id)
+        }
+        cached = result
+        return result
+    }
+
+    func setVisible(_ value: Bool) {
+        visible = value
+        if visible && dirty {
+            dirty = false
+            objectWillChange.send()
+        }
+    }
+
+    func apply(_ flows: [Flow], snapshot: Bool) {
+        var changed = false
+        if snapshot {
+            var next = [UUID: Flow]()
+            for row in flows { next[row.id] = row.closed ? nil : row }
+            guard next != active else { return }
+            active = next
+            order = nil
+        } else {
+            for row in flows {
+                let old = active[row.id]
+                let next = row.closed ? nil : row
+                guard old != next else { continue }
+                if old?.start != next?.start { order = nil }
+                active[row.id] = next
+                changed = true
+            }
+            guard changed else { return }
+        }
+        cached = nil
+        if count.value != active.count { count.value = active.count }
+        if visible { objectWillChange.send() }
+        else { dirty = true }
+    }
+}
+
 final class Monitor: ObservableObject {
-    @Published var live = [Flow]()
+    let feed = LiveFeed()
+    var live: [Flow] { feed.rows }
     @Published var report = TrafficReport()
     @Published var criteria = TrafficQuery() {
         didSet { if criteria != oldValue { query() } }
@@ -63,7 +127,6 @@ final class Monitor: ObservableObject {
     private var timer: Timer?
     private var panel: NSPanel?
     private var answers = [UUID: Bool]()
-    private var active = [UUID: Flow]()
     private var queryVersion = 0
     private var sampling = false
     private var tick = 0
@@ -107,9 +170,15 @@ final class Monitor: ObservableObject {
             rulesReadable = false
             self.error = "本地规则无法读取。请从有效的备份恢复，原数据尚未覆盖。"
         }
-        filter.preferenceIssue = { [weak self] in self?.preferenceIssue = $0 }
-        filter.diagnostic = { [weak self] in self?.connectionIssue = $0 }
-        filter.message = { [weak self] in self?.notice = $0 }
+        filter.preferenceIssue = { [weak self] in
+            if self?.preferenceIssue != $0 { self?.preferenceIssue = $0 }
+        }
+        filter.diagnostic = { [weak self] in
+            if self?.connectionIssue != $0 { self?.connectionIssue = $0 }
+        }
+        filter.message = { [weak self] in
+            if self?.notice != $0 { self?.notice = $0 }
+        }
         filter.sourceChanged = { [weak self] value in
             guard let self, self.source != value else { return }
             self.generation += 1
@@ -171,14 +240,13 @@ final class Monitor: ObservableObject {
     }
     private func reset() {
         stopTrial("连接中断，已停止")
-        online = false
-        confirmed = false
-        policy.enabled = false
+        if online { online = false }
+        if confirmed { confirmed = false }
+        if policy.enabled { policy.enabled = false }
         answers.removeAll()
-        active.removeAll()
-        pending = []
+        feed.apply([], snapshot: true)
+        if !pending.isEmpty { pending = [] }
         panel?.orderOut(nil)
-        live = []
     }
     private func pulse(immediate: Bool = false) {
         guard !capture.paused else { return }
@@ -190,22 +258,21 @@ final class Monitor: ObservableObject {
                 guard let self else { return }
                 guard let batch else { self.reset(); return }
                 for id in sent.keys { self.answers[id] = nil }
-                self.online = true
-                self.confirmed = batch.enabled && batch.trialID == nil
+                if !self.online { self.online = true }
+                let enabled = batch.enabled && batch.trialID == nil
+                if self.confirmed != enabled { self.confirmed = enabled }
                 if let run = self.trial {
                     run.process(batch, answers: &self.answers)
                     if run.finished { self.stopTrial("") }
                     else if run.status != self.trialStatus { self.trialStatus = run.status }
                 }
                 if self.notice == "已配置，等待扩展连接" { self.notice = "" }
-                self.lost += batch.lost
-                if refresh { self.active.removeAll() }
-                for flow in batch.flows {
-                    self.active[flow.id] = flow.closed ? nil : flow
-                    self.nextStorage[flow.id] = flow
-                }
-                if refresh || !batch.flows.isEmpty || !sent.isEmpty {
-                    self.live = self.active.values.sorted { $0.start > $1.start }
+                if batch.lost > 0 { self.lost += batch.lost }
+                for flow in batch.flows { self.nextStorage[flow.id] = flow }
+                self.feed.apply(batch.flows, snapshot: refresh)
+                // Decisions remain independent of table visibility and ordering.
+                if refresh || !sent.isEmpty || !self.pending.isEmpty ||
+                    batch.flows.contains(where: { $0.outcome == .ask }) {
                     self.prompts()
                 }
             }
@@ -217,19 +284,23 @@ final class Monitor: ObservableObject {
                 DispatchQueue.main.async {
                     self.sampling = false
                     guard self.generation == epoch, self.source == .local, !self.capture.paused else { return }
-                    if let issue = sample.failure { self.notice = issue }
-                    else if self.notice.hasPrefix("没有可见连接") { self.notice = "" }
-                    let known = Set(self.live.map(\.id))
-                    for flow in sample.flows where !known.contains(flow.id) { self.nextStorage[flow.id] = flow }
-                    self.live = sample.flows.sorted { $0.start > $1.start }
+                    if let issue = sample.failure {
+                        if self.notice != issue { self.notice = issue }
+                    } else if self.notice.hasPrefix("没有可见连接") { self.notice = "" }
+                    for flow in sample.flows where self.feed.active[flow.id] == nil {
+                        self.nextStorage[flow.id] = flow
+                    }
+                    self.feed.apply(sample.flows, snapshot: true)
                     self.flush()
                 }
             }
         }
     }
     private func prompts() {
-        pending = live.filter { $0.trialID == nil && $0.outcome == .ask && answers[$0.id] == nil }
+        let next = feed.active.values.filter { $0.trialID == nil && $0.outcome == .ask && answers[$0.id] == nil }
             .sorted { ($0.deadline ?? .distantFuture) < ($1.deadline ?? .distantFuture) }
+        guard next != pending else { return }
+        pending = next
         if pending.isEmpty { panel?.orderOut(nil); return }
         if panel == nil {
             let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 470, height: 310),
