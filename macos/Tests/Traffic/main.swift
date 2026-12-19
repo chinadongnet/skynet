@@ -135,6 +135,100 @@ check(TrafficReport(Array(distinctApps.prefix(12)), query: TrafficQuery(), now: 
       "exact boundary")
 check(String(decoding: grouped.csv(summary: true), as: UTF8.self).components(separatedBy: "\r\n").count == 27,
       "all summary rows exported across pages")
+
+// A retained row without a close event is not proof of a live connection.
+do {
+    var idle = a
+    idle.start = now.addingTimeInterval(-60)
+    idle.received = nil
+    idle.sent = nil
+    let active = [idle.id: idle.start]
+    func capture(_ f: Flow, _ q: TrafficQuery = TrafficQuery(), _ date: Date = now) -> TrafficReport {
+        TrafficReport([TrafficEntry(f)], query: q, now: date, activeStarts: active)
+    }
+    check(capture(idle, TrafficQuery(), now.addingTimeInterval(-0.001)).byteState(idle) == .waiting,
+          "under 60 seconds")
+    let waiting = capture(idle)
+    check(waiting.byteState(idle) == .prolonged, "inclusive waiting threshold")
+    check(waiting.total.receivedReports == 0 && waiting.total.sentReports == 0, "no synthetic zero")
+    let archived = TrafficReport([TrafficEntry(idle)], query: TrafficQuery(), now: now)
+    check(archived.byteState(idle) == .unknown, "no activity claim from archive or disconnected feed")
+    var changed = idle
+    changed.start = base
+    check(capture(changed).byteState(changed) == .unknown, "reused ID with another start")
+    for outcome in [Outcome.ask, .block, .timeout] {
+        changed = idle
+        changed.outcome = outcome
+        check(capture(changed).byteState(changed) == .excluded, "no expected report for decision")
+    }
+    check(waiting.byteState(local) == .excluded, "local snapshot")
+    var late = idle
+    late.sent = 0
+    check(capture(late).byteState(late) == .partial, "one-sided zero")
+    late.closed = true
+    check(capture(late).byteState(late) == .incomplete, "missing close counter")
+    late.sent = nil
+    check(capture(late).byteState(late) == .incomplete, "missing both at close")
+    late.received = 0
+    late.sent = 0
+    late.closed = false
+    check(capture(late).byteState(late) == .cumulative, "both counts zero are valid")
+    late.closed = true
+    let final = capture(late)
+    check(final.byteState(late) == .final && final.total.sentReports == 1, "late close zero")
+    check(waiting.entries.first?.flow.received == nil && waiting.total.reports == [.prolonged: 1], "frozen snapshot")
+    var filter = TrafficQuery(transport: "TCP", byteState: .prolonged)
+    check(capture(idle, filter).total.count == 1 && capture(late, filter).total.count == 0, "status filter")
+    filter.transport = "UDP"
+    check(capture(idle, filter).total.count == 0, "compose report and transport filters")
+    check(String(decoding: waiting.csv(summary: false), as: UTF8.self).contains(ByteReportState.prolonged.rawValue),
+          "export uses fixed observation time")
+    let summary = String(decoding: final.csv(summary: true), as: UTF8.self)
+    check(summary.contains("已有关闭报告") && summary.hasSuffix(",\"1\",\"0\",\"0\"\r\n"), "summary counts")
+    check(all.total.reports.values.reduce(0,+) == all.total.count && all.groups.allSatisfy {
+        $0.reports.values.reduce(0,+) == $0.count
+    }, "one lifecycle category per row")
+}
+
+// Saturate ordinary updates. Closing flows have no later snapshot to recover from.
+do {
+    var queue = FlowChanges()
+    var f = a
+    for _ in 0..<FlowChanges.capacity {
+        f.id = UUID()
+        precondition(queue.publish(f))
+    }
+    let existing = f.id
+    f.id = UUID()
+    check(!queue.publish(f), "full queue refuses new ordinary update")
+    f.closed = true
+    f.outcome = .block
+    check(!queue.publish(f), "denials cannot consume terminal reserve")
+    f.outcome = .monitor
+    f.sent = nil
+    check(!queue.publish(f), "reserve requires a complete report")
+    f.sent = 0
+    f.received = 0
+    let first = f.id
+    for _ in 0..<FlowChanges.terminalReserve {
+        precondition(queue.publish(f))
+        f.id = UUID()
+    }
+    check(!queue.publish(f), "reserve is bounded")
+    f.id = existing
+    check(queue.publish(f) && queue.rows[existing]?.closed == true, "known IDs update even at capacity")
+    f.id = UUID()
+    f.closed = false
+    f.outcome = .ask
+    check(queue.publish(f), "pending decisions retain priority")
+    queue.includeSnapshot([a.id: a])
+    check(queue.rows[first]?.sent == 0 && queue.rows[first]?.closed == true && queue.rows[a.id] == a,
+          "full resync preserves terminal and active rows")
+    queue.clear()
+    check(queue.rows.isEmpty && queue.publish(a), "new poll resets capacity")
+}
+
+
 print("PASS \(checks) traffic checks")
 
 if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--read-only" {
@@ -146,6 +240,9 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--read-only" {
     let prod = raw.filter { $0.trialID == nil && $0.direction != "未知" }
     for mode in TrafficGroup.allCases {
         let r = TrafficReport(dataset, query: TrafficQuery(group: mode), now: began)
+        check(r.total.reports.values.reduce(0,+) == prod.count && r.groups.allSatisfy {
+            $0.reports.values.reduce(0,+) == $0.count
+        }, "device status partition")
         check(r.total.count == prod.count, "device scope")
         check((0..<r.groupPages).flatMap { r.groupPage($0).map(\.id) } == r.groups.map(\.id),
               "device group paging")

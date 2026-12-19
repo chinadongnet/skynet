@@ -108,7 +108,7 @@ struct Dashboard: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Label(model.status, systemImage: model.confirmed ? "shield.fill" : "eye")
                         .foregroundStyle(model.confirmed ? Color.green : .secondary)
-                    Text("Skynet 0.1.8  ·  Apple Silicon").font(.caption).foregroundStyle(.secondary)
+                    Text("Skynet 0.1.9  ·  Apple Silicon").font(.caption).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading).padding()
             }
         } detail: {
@@ -237,6 +237,9 @@ struct Dashboard: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 5) {
                         Text("\(flow.app.name)  ·  \(flow.endpoint)  ·  \(flow.start.formatted())").fontWeight(.medium)
+                        if model.selectedPage == .history {
+                            Text("收发报告 · \(model.report.byteState(flow).rawValue)")
+                        }
                         Text(flow.domainNote).foregroundStyle(.secondary)
                         Text(flow.app.details).foregroundStyle(.secondary)
                         if !flow.app.path.isEmpty { Text(flow.app.path).lineLimit(1).truncationMode(.middle) }

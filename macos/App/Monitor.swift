@@ -15,6 +15,7 @@ private final class Worker {
         try buffer.drain { try db.record($0) }
     }
     var dataset: [TrafficEntry]?
+    var activeStarts = [UUID: Date]()
     var asOf = Date()
     func database() throws -> History {
         if let history { return history }
@@ -434,6 +435,7 @@ final class Monitor: ObservableObject {
                     self.archiveName = url.lastPathComponent
                     self.worker.queue.async { [worker = self.worker] in
                         worker.dataset = entries
+                        worker.activeStarts = [:]
                         worker.asOf = snapshot.savedAt
                     }
                     self.criteria = TrafficQuery()
@@ -464,6 +466,10 @@ final class Monitor: ObservableObject {
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + (reload ? 0 : 0.2)) {
             guard self.queryVersion == version else { return }
+            // Only the initial load samples the feed. Preserve the result across
+            // filtering, pagination and export, and never attach it to an archive.
+            let active = !archived && self.configured && self.online ? self.feed.active : [:]
+            let sampledAt = Date()
             self.worker.queue.async { [worker = self.worker] in
                 do {
                     if worker.dataset == nil {
@@ -471,9 +477,11 @@ final class Monitor: ObservableObject {
                         let db = try worker.database()
                         try db.expire()
                         worker.dataset = try db.find("", limit: History.limit).map(TrafficEntry.init)
-                        worker.asOf = Date()
+                        worker.asOf = sampledAt
+                        worker.activeStarts = active.mapValues(\.start)
                     }
-                    let result = TrafficReport(worker.dataset ?? [], query: filter, now: worker.asOf)
+                    let result = TrafficReport(worker.dataset ?? [], query: filter, now: worker.asOf,
+                                               activeStarts: worker.activeStarts)
                     DispatchQueue.main.async {
                         guard self.queryVersion == version else { return }
                         self.report = result
@@ -497,7 +505,10 @@ final class Monitor: ObservableObject {
         queryVersion += 1
         querying = false
         report = TrafficReport()
-        worker.queue.async { [worker] in worker.dataset = nil }
+        worker.queue.async { [worker] in
+            worker.dataset = nil
+            worker.activeStarts = [:]
+        }
     }
 
     func exportReport(to url: URL, summary: Bool) {

@@ -215,4 +215,44 @@ try test("independent live feed") { monitor, filter, history in
     receive(nil, false)
     check(!monitor.online && monitor.pending.isEmpty, "disconnect resets online status")
 }
+
+try test("report lifecycle") { monitor, filter, history in
+    filter.reply(.success(true))
+    guard let send = filter.deliver else { fatalError("no active poll") }
+    var flow = fixture
+    flow.direction = "出站"
+    flow.start = Date().addingTimeInterval(-90)
+    send(Batch(flows: [flow], lost: 0, enabled: false, snapshot: true), true)
+    monitor.query(reload: true)
+    check(waitUntil { !monitor.querying } && monitor.report.total.reports == [.prolonged: 1],
+          "waiting requires a matching live flow and sqlite row")
+    let frozen = monitor.report.asOf
+    let archive = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("json")
+    defer { try? FileManager.default.removeItem(at: archive) }
+    try HistoryArchive(savedAt: frozen, flows: [flow]).save(archive)
+    monitor.selectedPage = .settings
+    monitor.openArchive(archive)
+    check(waitUntil { monitor.archiveName != nil && !monitor.storageBusy }, "isolated archive opens")
+    monitor.query()
+    check(waitUntil { !monitor.querying } && monitor.report.total.reports == [.unknown: 1],
+          "archive never borrows activity from identical live ID")
+    monitor.closeArchive()
+    check(waitUntil { !monitor.querying } && monitor.report.total.reports == [.prolonged: 1], "return to live history")
+    let asOf = monitor.report.asOf
+    flow.closed = true
+    flow.received = 19
+    flow.sent = 0
+    send(Batch(flows: [flow], lost: 0, enabled: false, snapshot: false), false)
+    monitor.criteria.byteState = .prolonged
+    check(waitUntil { !monitor.querying } && monitor.report.total.count == 1 && monitor.report.asOf == asOf,
+          "intervening close cannot change frozen status")
+    monitor.query(reload: true)
+    check(waitUntil { !monitor.querying } && monitor.report.entries.isEmpty, "refresh observes final report")
+    monitor.criteria.byteState = .final
+    check(waitUntil { !monitor.querying } && monitor.report.total.received == 19 && monitor.report.total.sentReports == 1,
+          "late close counted once")
+    check(try history.find("") == [flow], "SQLite replaces waiting row with closed row")
+}
+
+
 print("PASS \(checks) startup, source-transition and live refresh checks")
