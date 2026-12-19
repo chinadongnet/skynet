@@ -26,7 +26,7 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
     private var owner: uid_t?
     private var pending = [UUID: Pending]()
     private var active = [UUID: Flow]()
-    private var changes = [UUID: Flow]()
+    private var changes = FlowChanges()
     private var lost = 0
     private var desynced = false
     private let identities = IdentityCache()
@@ -105,17 +105,17 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
             sweep(answers: req.decisions)
             let full = req.refresh || desynced
             if full {
-                for flow in active.values { changes[flow.id] = flow }
+                changes.includeSnapshot(active)
                 desynced = false
             }
-            var batch = Batch(flows: Array(changes.values), lost: lost, enabled: policy.enabled, snapshot: full)
+            var batch = Batch(flows: Array(changes.rows.values), lost: lost, enabled: policy.enabled, snapshot: full)
             batch.build = Config.build
             batch.trialID = policy.trial?.id
             if !unresolved.isEmpty {
-                batch.unresolved = unresolved.filter { changes[$0.key] != nil }
+                batch.unresolved = unresolved.filter { changes.rows[$0.key] != nil }
                 unresolved = unresolved.filter { active[$0.key] != nil }
             }
-            changes.removeAll(keepingCapacity: true)
+            changes.clear()
             lost = 0
             return batch
         }
@@ -130,7 +130,7 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
         observationClient = nil
         owner = nil
         policy = Policy()
-        changes.removeAll()
+        changes = FlowChanges()
         active.removeAll()
         unresolved.removeAll()
         domains = DomainCache()
@@ -155,12 +155,10 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
     }
 
     private func publish(_ flow: Flow) {
-        if changes.count >= 4096 && changes[flow.id] == nil && flow.outcome != .ask {
+        if !changes.publish(flow) {
             lost += 1
             desynced = true
-            return
         }
-        changes[flow.id] = flow
     }
 
     private func verdict(_ result: Outcome, flow: Flow) -> NEFilterNewFlowVerdict {
@@ -250,7 +248,7 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
             record.closed = outcome.denied
             if !record.closed { active[record.id] = record }
             publish(record)
-            if app.source == "unknown", changes[record.id] != nil || !record.closed {
+            if app.source == "unknown", changes.rows[record.id] != nil || !record.closed {
                 unresolved[record.id] = data
             }
             return outcome == .ask ? .pause() : verdict(outcome, flow: record)

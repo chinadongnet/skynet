@@ -13,7 +13,7 @@ struct TrafficControls: View {
     private var advanced: [String] {
         let q = model.criteria
         return [q.application, q.domain, q.port, q.direction, q.transport, q.outcome,
-                q.origin == .any ? "" : q.origin.rawValue].filter { !$0.isEmpty }
+                q.origin == .any ? "" : q.origin.rawValue, q.byteState?.rawValue ?? ""].filter { !$0.isEmpty }
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
@@ -91,6 +91,10 @@ struct TrafficControls: View {
                     Text("全部").tag("")
                     ForEach(Outcome.allCases, id: \.rawValue) { Text($0.rawValue).tag($0.rawValue) }
                 }
+                Picker("收发报告", selection: $model.criteria.byteState) {
+                    Text("全部").tag(nil as ByteReportState?)
+                    ForEach(ByteReportState.allCases, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
+                }
                 Picker("域名来源", selection: $model.criteria.origin) {
                     ForEach(NameSource.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
@@ -100,7 +104,7 @@ struct TrafficControls: View {
                 Spacer()
                 Button("完成") { showingFilters = false }.keyboardShortcut(.defaultAction)
             }.padding([.horizontal,.bottom])
-        }.frame(width: 370, height: 400)
+        }.frame(width: 370, height: 446)
     }
     private func save(summary: Bool) {
         let panel = NSSavePanel()
@@ -156,7 +160,16 @@ struct TrafficView: View {
                 .onChange(of: model.criteria) { groupIndex = 0 }
                 .onChange(of: model.report.asOf) { groupIndex = 0 }
             HStack {
-                Text("按连接开始时间归组，流量为每条连接最近一次累计值。— 表示暂无报告。")
+                Menu("收发报告") {
+                    Button("全部状态") { model.criteria.byteState = nil }
+                    Divider()
+                    ForEach(ByteReportState.allCases, id: \.self) { state in
+                        Button("\(state.rawValue) · \(total.reports[state, default: 0])") {
+                            model.criteria.byteState = state
+                        }.disabled(total.reports[state] == nil)
+                    }
+                }.fixedSize().help("统计当前筛选结果。等待首报仅指快照时仍在扩展列表中，等待时间不代表丢失。")
+                Text("按开始时间归组。— 表示暂无报告。")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 if model.report.groupPages > 1 {

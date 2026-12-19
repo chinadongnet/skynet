@@ -198,6 +198,30 @@ struct Request: Codable {
         refresh ? (!policy.enabled && decisions.isEmpty) : continuing
     }
 }
+// A full refresh can replay active flows, but not a terminal report once
+// its flow has been removed from the provider's active dictionary.
+struct FlowChanges {
+    static let capacity = 4096
+    static let terminalReserve = 512
+    private(set) var rows = [UUID: Flow]()
+
+    mutating func publish(_ flow: Flow) -> Bool {
+        if rows.count >= Self.capacity, rows[flow.id] == nil, flow.outcome != .ask {
+            guard flow.closed, !flow.outcome.denied,
+                  flow.received != nil, flow.sent != nil,
+                  rows.count < Self.capacity + Self.terminalReserve else { return false }
+        }
+        rows[flow.id] = flow
+        return true
+    }
+
+    mutating func clear() { rows.removeAll(keepingCapacity: true) }
+
+    mutating func includeSnapshot(_ active: [UUID: Flow]) {
+        for (id, flow) in active { rows[id] = flow }
+    }
+}
+
 struct Batch: Codable {
     var flows: [Flow]
     var lost: Int

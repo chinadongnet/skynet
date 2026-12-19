@@ -16,6 +16,27 @@ enum NameSource: String, CaseIterable {
     case any = "全部来源", direct = "系统提供", dns = "DNS 推断", prior = "历史推断", missing = "无域名", query = "DNS 查询名"
 }
 
+// "closed == false" in retained history alone cannot prove a flow is live.
+enum ByteReportState: String, CaseIterable {
+    case waiting = "等待首报"
+    case prolonged = "等待首报 ≥ 60 秒"
+    case unknown = "未确认活动状态"
+    case partial = "仅单向报告"
+    case cumulative = "已有累计值"
+    case final = "已有关闭报告"
+    case incomplete = "关闭时报告不全"
+    case excluded = "无需报告"
+
+    static func classify(_ flow: Flow, asOf: Date, listed: Bool) -> Self {
+        guard flow.direction != "未知", !flow.outcome.denied, flow.outcome != .ask else { return .excluded }
+        if flow.received != nil && flow.sent != nil { return flow.closed ? .final : .cumulative }
+        if flow.closed { return .incomplete }
+        if flow.received != nil || flow.sent != nil { return .partial }
+        guard listed else { return .unknown }
+        return asOf.timeIntervalSince(flow.start) >= 60 ? .prolonged : .waiting
+    }
+}
+
 struct TrafficKey: Hashable {
     let id: String
     let label: String
@@ -69,6 +90,7 @@ struct TrafficQuery: Equatable {
     var source = TrafficSource.network
     var period = TrafficPeriod.all
     var origin = NameSource.any
+    var byteState: ByteReportState?
     var group = TrafficGroup.app
     var order = TrafficOrder.traffic
     var lower = Calendar.current.dateInterval(of: .minute, for: Date())!.start.addingTimeInterval(-3600)
@@ -99,7 +121,9 @@ struct TrafficTotal: Identifiable {
     var received: UInt128 = 0, sent: UInt128 = 0
     var latest = Date.distantPast
     var volume: UInt128 { received + sent }
-    mutating func add(_ item: TrafficEntry) {
+    private(set) var reports = [ByteReportState: Int]()
+    mutating func add(_ item: TrafficEntry, state: ByteReportState) {
+        reports[state, default: 0] += 1
         let f = item.flow
         count += 1
         if f.outcome.denied { denied += 1 }
@@ -129,8 +153,14 @@ struct TrafficReport {
     var retained = 0
     var maxVolume: UInt128 = 0
     var query = TrafficQuery()
+    private var activeStarts = [UUID: Date]()
+    func byteState(_ flow: Flow) -> ByteReportState {
+        .classify(flow, asOf: asOf, listed: activeStarts[flow.id] == flow.start)
+    }
     init() {}
-    init(_ snapshot: [TrafficEntry], query q: TrafficQuery, now: Date, calendar: Calendar = .current) {
+    init(_ snapshot: [TrafficEntry], query q: TrafficQuery, now: Date, calendar: Calendar = .current,
+         activeStarts: [UUID: Date] = [:]) {
+        self.activeStarts = activeStarts
         query = q
         asOf = now
         retained = snapshot.count
@@ -151,11 +181,13 @@ struct TrafficReport {
                   q.domain.isEmpty || item.host.localizedCaseInsensitiveContains(q.domain),
                   q.application.isEmpty || f.app.name.localizedCaseInsensitiveContains(q.application) ||
                     f.app.key.localizedCaseInsensitiveContains(q.application) else { continue }
+            let state = byteState(f)
+            guard q.byteState == nil || q.byteState == state else { continue }
             let key = item.key(q.group, calendar: calendar)
             guard q.focus == nil || q.focus == key else { continue }
-            map[key.id, default: TrafficTotal(key: key)].add(item)
+            map[key.id, default: TrafficTotal(key: key)].add(item, state: state)
             entries.append(item)
-            total.add(item)
+            total.add(item, state: state)
             if item.source == .network { domains.add(f) }
         }
         maxVolume = map.values.map(\.volume).max() ?? 0
@@ -195,19 +227,20 @@ struct TrafficReport {
         let clock = ISO8601DateFormatter()
         clock.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         if summary {
-            row([query.group.rawValue, "标识或时区", "连接数", "拒绝数", "推断数", "接收字节", "发送字节", "接收有报告", "发送有报告", "最近开始 UTC"])
+            row([query.group.rawValue, "标识或时区", "连接数", "拒绝数", "推断数", "接收字节", "发送字节", "接收有报告", "发送有报告", "最近开始 UTC"] + ByteReportState.allCases.map(\.rawValue))
             for g in groups {
                 row([g.key.label, g.key.detail, String(g.count), String(g.denied), String(g.inferred),
                      g.receivedReports == 0 ? "" : String(g.received), g.sentReports == 0 ? "" : String(g.sent),
-                     String(g.receivedReports), String(g.sentReports), clock.string(from: g.latest)])
+                     String(g.receivedReports), String(g.sentReports), clock.string(from: g.latest)]
+                    + ByteReportState.allCases.map { String(g.reports[$0, default: 0]) })
             }
         } else {
-            row(["连接 ID", "开始 UTC", "应用", "签名标识", "方向", "协议", "IP", "端口", "域名", "域名来源", "判定", "接收字节", "发送字节", "记录来源"])
+            row(["连接 ID", "开始 UTC", "应用", "签名标识", "方向", "协议", "IP", "端口", "域名", "域名来源", "判定", "接收字节", "发送字节", "记录来源", "收发报告状态"])
             for item in entries {
                 let f = item.flow
                 row([f.id.uuidString, clock.string(from: f.start), f.app.name, f.app.key, f.direction, f.transport,
                      f.ip, String(f.port), item.host, item.origin.rawValue, f.outcome.rawValue,
-                     f.received.map(String.init) ?? "", f.sent.map(String.init) ?? "", item.source.rawValue])
+                     f.received.map(String.init) ?? "", f.sent.map(String.init) ?? "", item.source.rawValue, byteState(f).rawValue])
             }
         }
         return Data(output.utf8)
