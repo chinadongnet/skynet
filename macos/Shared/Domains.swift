@@ -1,0 +1,231 @@
+import Foundation
+import Darwin
+
+// The denominator is independent of whether a hostname was found.
+enum DomainScope: String, CaseIterable {
+    case eligible = "可归属"
+    case inbound = "入站"
+    case dns = "DNS / 发现服务"
+    case local = "本地 / 特殊地址"
+    case snapshot = "本地快照"
+
+    static func classify(_ f: Flow) -> Self {
+        guard f.direction != "未知" else { return .snapshot }
+        guard f.direction == "出站" else { return .inbound }
+        if [53, 137, 138, 853, 1900, 5353, 5355].contains(f.port) { return .dns }
+        // A missing endpoint remains a miss. 198.18/15 is included for local DNS proxies.
+        guard let bytes = Prefix.address(f.ip) else { return .eligible }
+        return routable(bytes) ? .eligible : .local
+    }
+
+    static func routable(_ b: [UInt8]) -> Bool {
+        if b.count == 16 {
+            if b.prefix(10).allSatisfy({ $0 == 0 }) && b[10] == 255 && b[11] == 255 {
+                return routable(Array(b.suffix(4)))
+            }
+            if b.starts(with: [0x00,0x64,0xff,0x9b] + [UInt8](repeating: 0, count: 8)) {
+                return routable(Array(b.suffix(4)))
+            }
+            return b[0] & 0xe0 == 0x20 && !b.starts(with: [0x20,0x01,0x0d,0xb8])
+        }
+        guard b.count == 4 else { return false }
+        switch (b[0], b[1], b[2]) {
+        case (0,_,_), (10,_,_), (100,64...127,_), (127,_,_), (169,254,_),
+             (172,16...31,_), (192,168,_), (192,0,0), (192,0,2), (198,51,100),
+             (203,0,113), (224...255,_,_): return false
+        default: return true
+        }
+    }
+}
+
+enum DomainOrigin: String, Codable {
+    case priorFlow, dnsAnswer
+    var label: String { self == .dnsAnswer ? "DNS 应答推断" : "同应用历史推断" }
+}
+
+struct DomainHint: Codable, Equatable {
+    let name: String
+    let origin: DomainOrigin
+}
+
+extension Flow {
+    static func hostname(_ value: String?) -> String? {
+        guard let value, !value.isEmpty, value.utf8.count <= 254 else { return nil }
+        let name = Rule.host(value)
+        guard !name.hasSuffix("."), !name.contains("*"), name.contains("."),
+              name.split(separator: ".").last?.contains(where: { $0.isLetter }) == true,
+              Rule.validHost(name) else { return nil }
+        return name
+    }
+
+    var namedHost: String? { Self.hostname(domain) }
+    var domainScope: DomainScope { DomainScope.classify(self) }
+    var proxyRange: Bool {
+        guard let bytes = Prefix.address(ip), bytes.count == 4 else { return false }
+        return bytes[0] == 198 && (bytes[1] == 18 || bytes[1] == 19)
+    }
+    var domainNote: String {
+        if let direct = namedHost {
+            return (port == 53 ? "DNS 查询名 · " : "系统提供 · ") + direct
+        }
+        if let hint = domainHint { return "\(hint.origin.label) · \(hint.name) · 不参与规则" }
+        return domainScope == .eligible ? "暂无可靠域名" : domainScope.rawValue
+    }
+}
+
+struct DomainCounts {
+    var total = 0, original = 0, direct = 0, eligible = 0, known = 0, eligibleDirect = 0
+    var dnsHints = 0, priorHints = 0
+    var excluded: [DomainScope: Int] = [:]
+    mutating func add(_ f: Flow) {
+        let scope = f.domainScope
+        guard scope != .snapshot else { return }
+        total += 1
+        if !f.domain.isEmpty { original += 1 }
+        let hasDirect = f.namedHost != nil
+        if hasDirect { direct += 1 }
+        guard scope == .eligible else { excluded[scope, default: 0] += 1; return }
+        eligible += 1
+        if hasDirect { eligibleDirect += 1; known += 1 }
+        else if let hint = f.domainHint {
+            known += 1
+            if hint.origin == .dnsAnswer { dnsHints += 1 } else { priorHints += 1 }
+        }
+    }
+    var covered: Int { direct + dnsHints + priorHints }
+    static func ratio(_ n: Int, _ d: Int) -> String {
+        d == 0 ? "—" : String(format: "%d/%d (%.2f%%)", n, d, 100 * Double(n) / Double(d))
+    }
+    var targetReached: Bool? { eligible > 0 ? known * 100 >= eligible * 95 : nil }
+}
+
+// Queue-confined. Only direct OS names and matched DNS answers seed this cache.
+// Conflicting bindings suppress inference until the ambiguity window expires.
+struct DomainCache {
+    private struct Key: Hashable {
+        let app: String
+        let address: [UInt8]
+    }
+    private struct Binding {
+        var hint: DomainHint?
+        var expires: TimeInterval
+    }
+    private var entries = [Key: Binding]()
+    private let limit: Int
+    init(limit: Int = 4096) { self.limit = limit }
+    private func key(_ app: AppID, _ address: [UInt8]) -> Key? {
+        guard app.processOnly != true else { return nil }
+        if !app.key.isEmpty { return Key(app: app.key, address: address) }
+        guard let pid = app.pid, pid > 0, !app.path.isEmpty else { return nil }
+        return Key(app: "process:\(pid):\(app.path)", address: address)
+    }
+    mutating func remember(app: AppID, address: [UInt8], hint: DomainHint,
+                           ttl: TimeInterval, now: TimeInterval) {
+        guard ttl > 0, Flow.hostname(hint.name) == hint.name, DomainScope.routable(address), let key = key(app, address) else { return }
+        var item = Binding(hint: hint, expires: now + min(ttl, 300))
+        if let prior = entries[key], prior.expires > now {
+            if prior.hint?.name != hint.name {
+                item.hint = nil
+                item.expires = max(prior.expires, item.expires)
+            } else if prior.hint?.origin == .dnsAnswer && hint.origin == .priorFlow {
+                return
+            }
+        }
+        if entries.count >= limit && entries[key] == nil {
+            entries = entries.filter { $0.value.expires > now }
+            guard entries.count < limit else { return }
+        }
+        entries[key] = item
+    }
+
+    mutating func apply(_ flow: inout Flow, now: TimeInterval) {
+        flow.domainHint = nil
+        guard flow.domainScope == .eligible, let address = Prefix.address(flow.ip),
+              let key = key(flow.app, address) else { return }
+        if let name = flow.namedHost {
+            remember(app: flow.app, address: address, hint: DomainHint(name: name, origin: .priorFlow),
+                     ttl: 120, now: now)
+        } else if let item = entries[key], item.expires > now {
+            flow.domainHint = item.hint
+        }
+    }
+}
+
+// Only the first response on a named, outbound UDP/53 flow is considered.
+// No network requests, packet logging or raw reply data in XPC or storage.
+enum DNSMetadata {
+    struct Answer {
+        let address: [UInt8]
+        let ttl: UInt32
+    }
+
+    static func answers(_ data: Data, expected: String) -> [Answer] {
+        guard (12...4096).contains(data.count), let expected = Flow.hostname(expected) else { return [] }
+        let b = Array(data)
+        func u16(_ offset: Int) -> Int { Int(b[offset]) << 8 | Int(b[offset + 1]) }
+        // Successful, non-truncated standard response, exactly one IN question.
+        guard u16(2) & 0xfa0f == 0x8000, u16(4) == 1, (1...64).contains(u16(6)) else { return [] }
+        func name(_ cursor: inout Int) -> String? {
+            var labels = [String](), pos = cursor, jumped = false, length = 0, jumps = 0
+            while pos < b.count {
+                let size = Int(b[pos])
+                if size == 0 {
+                    if !jumped { cursor = pos + 1 }
+                    return Flow.hostname(labels.joined(separator: "."))
+                }
+                if size >= 192 {
+                    guard pos + 1 < b.count, jumps < 12 else { return nil }
+                    let target = u16(pos) & 0x3fff
+                    guard target >= 12, target < pos else { return nil }
+                    if !jumped { cursor = pos + 2 }
+                    pos = target
+                    jumped = true
+                    jumps += 1
+                    continue
+                }
+                length += size + 1
+                guard size <= 63, length <= 254, pos + size < b.count else { return nil }
+                let bytes = b[(pos + 1)...(pos + size)]
+                guard !bytes.contains(46), let label = String(bytes: bytes, encoding: .ascii) else { return nil }
+                labels.append(label)
+                pos += size + 1
+            }
+            return nil
+        }
+        var i = 12
+        guard name(&i) == expected, i + 4 <= b.count, u16(i + 2) == 1 else { return [] }
+        let questionType = u16(i)
+        guard questionType == 1 || questionType == 28 else { return [] }
+        i += 4
+        var aliases = [String: (String, UInt32)](), records = [String: [Answer]]()
+        for _ in 0..<u16(6) {
+            guard let owner = name(&i), i + 10 <= b.count, u16(i + 2) == 1 else { return [] }
+            let kind = u16(i), ttl = UInt32(u16(i + 4)) << 16 | UInt32(u16(i + 6))
+            let size = u16(i + 8)
+            i += 10
+            let end = i + size
+            guard end <= b.count else { return [] }
+            if kind == 5 {
+                guard let target = name(&i), i == end, aliases[owner] == nil else { return [] }
+                aliases[owner] = (target, ttl)
+            } else if kind == questionType && size == (kind == 1 ? 4 : 16) {
+                records[owner, default: []].append(Answer(address: Array(b[i..<end]), ttl: ttl))
+            }
+            i = end
+        }
+        var owner = expected, expiry: UInt32 = 300
+        for _ in 0...8 {
+            if let (target, ttl) = aliases[owner] {
+                guard records[owner] == nil else { return [] }
+                owner = target
+                expiry = min(expiry, ttl)
+            } else {
+                return (records[owner] ?? []).compactMap {
+                    let ttl = min(expiry, $0.ttl)
+                    return ttl == 0 ? nil : Answer(address: $0.address, ttl: ttl)
+                }
+            }
+        }
+        return []
+    }
+}

@@ -1,6 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+python3 scripts/macos/version.py check
+python3 scripts/macos/test-version.py
 out=macos/.build
 mkdir -p "$out/cache"
 swiftc -swift-version 5 -target arm64-apple-macos15.0 -module-cache-path "$out/cache" \
@@ -9,3 +11,9 @@ swiftc -swift-version 5 -target arm64-apple-macos15.0 -module-cache-path "$out/c
 swiftc -swift-version 5 -target arm64-apple-macos15.0 -module-cache-path "$out/cache" \
   macos/Shared/*.swift macos/Tests/XPC/main.swift -o "$out/xpc-tests"
 "$out/xpc-tests"
+swiftc -swift-version 5 -target arm64-apple-macos15.0 -module-cache-path "$out/cache" \
+  macos/Shared/*.swift macos/Tests/Rules/main.swift -o "$out/rule-tests"
+"$out/rule-tests"
+swiftc -swift-version 5 -target arm64-apple-macos15.0 -module-cache-path "$out/cache" \
+  macos/Shared/*.swift macos/App/{History,Traffic}.swift macos/Tests/Traffic/main.swift -o "$out/traffic-tests"
+"$out/traffic-tests"

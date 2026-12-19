@@ -154,6 +154,135 @@ var wrongID = hints
 wrongID.unresolved = [UUID(): audit]
 host.enrich(&wrongID)
 check(wrongID.flows[0].app == failed, "do not mix up flow IDs")
+// v0.1.2: fixed denominator, no rule authority for correlated names.
+check(decoded.build == nil && decoded.flows[0].domainSchema == nil, "old wire and storage")
+check(Flow.hostname("API.Example.com.") == "api.example.com", "canonical FQDN")
+for bad in ["", "foo", "*.example.com", "example.1", "a.b..", ".", "192.0.2.1", "::1", "a..b", "-a.b", "https://a.b"] {
+    check(Flow.hostname(bad) == nil, "invalid name \(bad)")
+}
+var target = Flow(app: app, transport: "TCP", direction: "出站", ip: "198.18.0.1", port: 443)
+target.domainSchema = 1
+var sample = target
+for ip in ["127.0.0.1", "10.0.0.1", "172.16.2.1", "192.168.0.1", "100.64.0.1", "169.254.1.2", "224.0.0.1", "255.255.255.255", "::1", "fe80::1", "fc00::1", "ff02::1", "::ffff:10.1.1.1"] {
+    sample.ip = ip
+    check(sample.domainScope == .local, "exclude \(ip)")
+}
+for ip in ["", "8.8.8.8", "198.19.255.255", "2001:4860:4860::8888", "::ffff:1.1.1.1", "64:ff9b::808:808"] {
+    sample.ip = ip
+    check(sample.domainScope == .eligible, "include \(ip)")
+}
+check(target.proxyRange && !sample.proxyRange, "synthetic address segment")
+sample = target
+sample.direction = "入站"
+check(sample.domainScope == .inbound, "inbound")
+sample.direction = "出站"
+for port in [53,137,138,853,1900,5353,5355] {
+    sample.port = port
+    check(sample.domainScope == .dns, "discovery \(port)")
+}
+var names = DomainCache(limit: 1)
+var directFlow = target
+directFlow.domain = "API.example.com."
+names.apply(&directFlow, now: 0)
+var inferred = target
+names.apply(&inferred, now: 1)
+check(inferred.domainHint == DomainHint(name: "api.example.com", origin: .priorFlow), "same application IP")
+check(inferred.title.hasPrefix("≈") && !Rule(domain: "api.example.com").matches(inferred), "hint has no policy authority")
+try db.record([inferred])
+check(try db.find("API.EXAMPLE").first == inferred, "hint search and persistence")
+var isolated = target
+isolated.app.key = "team:ABC:another"
+names.apply(&isolated, now: 1)
+check(isolated.domainHint == nil, "app isolation")
+isolated.app = app
+isolated.app.processOnly = true
+names.apply(&isolated, now: 1)
+check(isolated.domainHint == nil, "process-only not sufficient")
+let dnsHint = DomainHint(name: "api.example.com", origin: .dnsAnswer)
+let address = Prefix.address(target.ip)!
+names.remember(app: app, address: address, hint: dnsHint, ttl: 30, now: 2)
+var viaDNS = target
+names.apply(&viaDNS, now: 3)
+check(viaDNS.domainHint == dnsHint, "DNS provenance")
+names.apply(&viaDNS, now: 32)
+check(viaDNS.domainHint == nil, "expired")
+names.apply(&directFlow, now: 33)
+var conflict = target
+conflict.domain = "another.example.com"
+names.apply(&conflict, now: 34)
+names.apply(&viaDNS, now: 35)
+check(viaDNS.domainHint == nil, "ambiguous CDN")
+names.remember(app: app, address: address, hint: dnsHint, ttl: 1000, now: 155)
+names.apply(&viaDNS, now: 455)
+check(viaDNS.domainHint == nil, "cap TTL")
+var metrics = DomainCounts()
+metrics.add(snapshot[0])
+check(metrics.total == 0 && metrics.targetReached == nil && DomainCounts.ratio(0,0) == "—", "empty snapshot")
+sample.domain = "query.example.com"
+sample.port = 53
+metrics.add(sample)
+metrics.add(target)
+metrics.add(directFlow)
+metrics.add(inferred)
+check(metrics.total == 4 && metrics.original == 2 && metrics.covered == 3, "all incl DNS")
+check(metrics.eligible == 3 && metrics.eligibleDirect == 1 && metrics.known == 2 && metrics.priorHints == 1, "eligible breakdown")
+metrics = DomainCounts()
+metrics.add(target)
+for _ in 1...18 { metrics.add(directFlow) }
+check(metrics.targetReached == false, "below 95")
+metrics.add(directFlow)
+check(metrics.targetReached == true, "exact 95")
+
+// A single IN question, a compressed owner, optional CNAME and AAAA.
+let qname = "api.example.com"
+let header: [UInt8] = [0,1,129,128,0,1,0,1,0,0,0,0]
+let q: [UInt8] = [3,97,112,105,7,101,120,97,109,112,108,101,3,99,111,109,0]
+let answerA: [UInt8] = [192,12,0,1,0,1,0,0,0,60,0,4,198,18,0,1]
+let packet = header + q + [0,1,0,1] + answerA
+func answers(_ bytes: [UInt8]) -> [DNSMetadata.Answer] { DNSMetadata.answers(Data(bytes), expected: qname) }
+check(answers(packet).first?.address == address && answers(packet).first?.ttl == 60, "A record")
+let answer6: [UInt8] = [192,12,0,28,0,1,0,0,2,88,0,16] + Prefix.address("2001:4860:4860::8888")!
+let packet6 = header + q + [0,28,0,1] + answer6
+check(answers(packet6).first?.address.count == 16 && answers(packet6).first?.ttl == 300, "AAAA capped")
+let cname: [UInt8] = [192,12,0,5,0,1,0,0,0,9,0,4,1,120,192,16]
+var chain = header + q + [0,1,0,1] + cname
+chain[7] = 2
+chain += [192,45] + Array(answerA.dropFirst(2))
+check(answers(chain).first?.ttl == 9, "CNAME minimum TTL")
+check(DNSMetadata.answers(Data(packet), expected: "unrelated.example").isEmpty, "wrong question")
+for (index, value) in [(2,131),(2,1),(3,131),(5,2),(7,65),(12,255),(34,33),(42,0),(44,16)] {
+    var malformed = packet
+    malformed[index] = UInt8(value)
+    check(answers(malformed).isEmpty, "reject invalid DNS \(index)")
+}
+check(answers(packet + [UInt8](repeating: 0, count: 4096)).isEmpty, "oversize")
+check((0..<packet.count).allSatisfy { answers(Array(packet.prefix($0))).isEmpty }, "all truncated lengths")
+var unrelated = packet
+unrelated[34] = 16
+check(answers(unrelated).isEmpty, "ignore unrelated owner")
+
+var link = Recovery()
+var hello = Batch(flows: [], lost: 0, enabled: false, snapshot: true, build: "3")
+let oldCall = link.begin(now: 0)!
+check(link.begin(now: 0) == nil && link.fail(oldCall, now: 1), "one outstanding call")
+check(link.begin(now: 1.49) == nil, "backoff")
+let newCall = link.begin(now: 1.5)!
+check(!link.fail(oldCall, now: 2) && !link.accept(oldCall, batch: hello, expectedBuild: "3"), "late callbacks")
+check(!link.accept(newCall, batch: hello, expectedBuild: "2"), "build mismatch")
+hello.snapshot = false
+check(!link.accept(newCall, batch: hello, expectedBuild: "3"), "no partial handshake")
+hello.snapshot = true
+hello.enabled = true
+check(!link.accept(newCall, batch: hello, expectedBuild: "3"), "no online before observe")
+hello.enabled = false
+check(link.accept(newCall, batch: hello, expectedBuild: "3") && !link.needsSnapshot && link.failures == 0, "recovered")
+for attempt in 1...10 {
+    let id = link.begin(now: link.nextAttempt)!
+    let now = link.nextAttempt
+    check(link.fail(id, now: now) && link.needsSnapshot, "disconnect resets handshake")
+    check(link.nextAttempt - now == [0.5,1,2,4][min(attempt-1,3)], "bounded backoff")
+    check(link.shouldReload == [3,8].contains(attempt), "limited preference checks")
+}
 print("PASS \(checks) checks")
 if CommandLine.arguments.contains("--live") {
     let sample = ObserverSmoke.run()

@@ -61,13 +61,20 @@ struct Flow: Codable, Identifiable, Equatable {
     var received: UInt64?
     var sent: UInt64?
     var closed = false
+    var domainHint: DomainHint?
+    var domainSchema: Int?
+    var trialID: UUID?
     var endpoint: String {
         let host = ip.isEmpty ? "地址未知" : ip.contains(":") ? "[\(ip)]" : ip
         return port > 0 ? "\(host):\(port)" : host
     }
-    var title: String { domain.isEmpty ? endpoint : "\(domain):\(port)" }
+    var title: String {
+        if let direct = namedHost { return (port == 53 ? "查询 " : "") + "\(direct):\(port)" }
+        if let hint = domainHint { return "≈ \(hint.name):\(port)" }
+        return domain.isEmpty ? endpoint : "\(domain):\(port)"
+    }
     var search: String {
-        [app.name, app.path, app.details, transport, direction, endpoint, domain, outcome.rawValue].joined(separator: " ")
+        [app.name, app.path, app.details, transport, direction, endpoint, domain, domainHint?.name ?? "", outcome.rawValue].joined(separator: " ")
     }
 }
 
@@ -109,51 +116,72 @@ struct Rule: Codable, Identifiable, Equatable {
     var transport = ""
     var direction = ""
     var allow = false
+    var paused = false
     static func host(_ value: String) -> String {
         let s = value.lowercased()
         return s.hasSuffix(".") ? String(s.dropLast()) : s
     }
     var valid: Bool {
-        guard (!appKey.isEmpty || !network.isEmpty || !domain.isEmpty || port != nil),
+        guard appKey.utf8.count <= 512, appName.utf8.count <= 512, network.utf8.count <= 64,
+              domain.utf8.count <= 256,
+              [appKey, appName, network, domain].allSatisfy({ $0.rangeOfCharacter(from: .controlCharacters) == nil }),
+              (!appKey.isEmpty || !network.isEmpty || !domain.isEmpty || port != nil),
               ["", "TCP", "UDP"].contains(transport),
               ["", "入站", "出站"].contains(direction),
               network.isEmpty || Prefix(network) != nil,
               port.map({ (1...65535).contains($0) }) ?? true else { return false }
         if domain.isEmpty { return true }
         let name = Self.host(domain.hasPrefix("*.") ? String(domain.dropFirst(2)) : domain)
+        return Self.validHost(name)
+    }
+    static func validHost(_ name: String) -> Bool {
         return name.utf8.count <= 253 && name.components(separatedBy: ".").allSatisfy {
             !$0.isEmpty && $0.utf8.count <= 63 && $0.first != "-" && $0.last != "-" &&
             $0.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
         }
     }
     func matches(_ flow: Flow) -> Bool {
-        guard valid, appKey.isEmpty || appKey == flow.app.key,
+        guard !paused, appKey.isEmpty || appKey == flow.app.key,
               transport.isEmpty || transport == flow.transport,
               direction.isEmpty || direction == flow.direction,
               port == nil || port == flow.port,
-              network.isEmpty || Prefix(network)?.contains(flow.ip) == true else { return false }
+              network.isEmpty || Prefix(network)?.contains(flow.ip) == true, valid else { return false }
         guard !domain.isEmpty else { return true }
         let pattern = Self.host(domain), name = Self.host(flow.domain)
         return pattern.hasPrefix("*.") ? name.hasSuffix(String(pattern.dropFirst())) : name == pattern
     }
     var summary: String {
-        [appKey.isEmpty ? "所有应用" : appName, direction, transport, network, domain,
+        [appKey.isEmpty ? "所有应用" : (appName.isEmpty ? appKey : appName), direction, transport, network, domain,
          port.map { "端口 \($0)" } ?? ""].filter { !$0.isEmpty }.joined(separator: "  ·  ")
+    }
+}
+
+// Only the authenticated host can exercise its own outbound 443 flows.
+// The endpoint is fixed in the development app. No other app is filtered in this mode.
+struct TrialScope: Codable, Equatable {
+    let id: UUID
+    let pid: Int32
+    func includes(_ flow: Flow) -> Bool {
+        flow.app.pid == pid && flow.direction == "出站" && flow.port == 443 &&
+        flow.app.key == "team:\(Config.team):\(Config.app)" && ["TCP", "UDP"].contains(flow.transport)
     }
 }
 
 struct Policy: Codable, Equatable {
     var enabled = false
     var rules: [Rule] = []
+    var offline: OfflineMode = .allow
+    var trial: TrialScope?
     static let limit = 512
     func decide(_ flow: Flow, online: Bool, pendingCount: Int) -> Outcome {
         guard online else { return .offline }
         guard enabled, ["TCP", "UDP"].contains(flow.transport) else { return .monitor }
+        if let trial, !trial.includes(flow) { return .monitor }
         if let rule = rules.first(where: { $0.matches(flow) }) { return rule.allow ? .allow : .block }
         return pendingCount < 128 ? .ask : .overload
     }
     func resolution(_ flow: Flow, expired: Bool, answer: Bool?) -> Outcome? {
-        if !enabled { return .monitor }
+        if !enabled || trial?.id != flow.trialID { return .monitor }
         if expired { return .timeout }
         if let answer { return answer ? .allow : .block }
         guard let rule = rules.first(where: { $0.matches(flow) }) else { return nil }
@@ -166,6 +194,9 @@ struct Request: Codable {
     var policy: Policy
     var decisions: [UUID: Bool]
     var refresh: Bool
+    func acceptable(continuing: Bool) -> Bool {
+        refresh ? (!policy.enabled && decisions.isEmpty) : continuing
+    }
 }
 struct Batch: Codable {
     var flows: [Flow]
@@ -174,6 +205,8 @@ struct Batch: Codable {
     var snapshot: Bool
     // Only sent to the authenticated host. Never a field of a persisted Flow.
     var unresolved: [UUID: Data]?
+    var build: String?
+    var trialID: UUID?
 }
 @objc(SkynetFilterChannel) protocol FilterChannel {
     func exchange(_ data: Data, reply: @escaping (Data) -> Void)
@@ -182,7 +215,8 @@ enum Config {
     static let app = Bundle.main.infoDictionary?["SkynetBaseID"] as? String ?? "dev.skynet.firewall"
     static let ext = app + ".filter"
     static var team: String { Bundle.main.infoDictionary?["SkynetTeam"] as? String ?? "" }
-    static var service: String { "\(team).\(app).ipc" }
+    static var build: String { Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "local" }
+    static var service: String { "\(team).\(app).ipc.b\(build)" }
     static func requirement(_ id: String) -> String {
         "anchor apple generic and identifier \"\(id)\" and certificate leaf[subject.OU] = \"\(team)\""
     }

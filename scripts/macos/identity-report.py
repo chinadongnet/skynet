@@ -13,7 +13,7 @@ def summary(rows):
     stats = Counter()
     for (payload,) in rows:
         flow = json.loads(payload)
-        if flow["direction"] == "未知":  # local lsof snapshot
+        if flow["direction"] == "未知" or flow.get("trialID"):  # snapshots and isolated checks
             continue
         app = flow["app"]
         stats["flows"] += 1

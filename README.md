@@ -2,7 +2,9 @@
 
 ## macOS · Apple Silicon MVP
 
-[开发文档、签名和验收说明](docs/macos-mvp.md) · macOS 15+，ARM64。只读观察版使用系统 SDK 构建。需要实际拦截时，另行构建并授权签名的 Network Extension。Apple Development 签名版已在真机验证扩展观察和收发统计，拦截与恢复仍待完整验收。
+[开发计划](docs/macos-roadmap.md) · [更新日志](docs/macos-changelog.md) · [开发文档、签名和验收说明](docs/macos-mvp.md)
+
+macOS 15+，ARM64。只读观察版使用系统 SDK 构建。需要实际拦截时，另行构建并授权签名的 Network Extension。Apple Development 签名版已在真机验证扩展观察、收发统计和隔离测试流的拦截与恢复。
 
 ```bash
 bash scripts/macos/test.sh
@@ -11,6 +13,19 @@ open macos/.build/local/Skynet.app
 ```
 
 开发签名请参阅 [Apple Development 真机调试](docs/macos-mvp.md#apple-development-真机调试)。可通过 `bash scripts/macos/build.sh check` 检查主程序与系统扩展的 ARM64 构建和嵌入结构。
+
+### macOS PR 版本管理
+
+新 PR 在最近分配的版本上将末位版本号和构建号各加一。同一 PR 的后续修改沿用该版本，补充对应的更新日志。先用下列命令预览，将示例替换为实际内容，移除 `--dry-run` 后写入。未填写的类别记为「无」。
+
+```bash
+python3 scripts/macos/version.py bump --dry-run --added '新增功能说明' --changed '行为变化说明' --fixed '修复问题说明'
+python3 scripts/macos/version.py check
+```
+
+本地测试会检查主程序、扩展、打包脚本、文档和更新日志。提交前用 `python3 scripts/macos/version.py check --base <基准引用>` 比对上一版本的 Git 引用，确保只递增一次。PR 标题包含版本号，正文写明新增、更新、修复和验证结果。
+
+面向 `feature/macos-mvp` 或 `codex/macos-*` 分支的 PR 通过 GitHub Actions 执行版本检查。首次从 v0.1.1 集成历史版本时以已部署的 v0.1.4（构建 6）为起点。后续直接与目标分支比较。
 
 ## Windows
 

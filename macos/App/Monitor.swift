@@ -5,6 +5,8 @@ private final class Worker {
     let queue = DispatchQueue(label: "dev.skynet.storage", qos: .utility)
     var observer = Observer()
     var history: History?
+    var dataset: [TrafficEntry]?
+    var asOf = Date()
     func database() throws -> History {
         if let history { return history }
         let dir = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
@@ -19,18 +21,26 @@ private final class Worker {
 
 final class Monitor: ObservableObject {
     @Published var live = [Flow]()
-    @Published var history = [Flow]()
+    @Published var report = TrafficReport()
+    @Published var criteria = TrafficQuery() {
+        didSet { if criteria != oldValue { query() } }
+    }
+    @Published var pageIndex = 0
+    @Published var querying = false
+    @Published var exporting = false
+    var history: [Flow] { report.page(pageIndex) }
     @Published var policy = Policy()
     @Published var configured = false
     @Published var online = false
     @Published var confirmed = false
+    @Published var connectionIssue = ""
     @Published var notice = ""
     @Published var error = ""
     @Published var lost = 0
     @Published var login = SMAppService.mainApp.status == .enabled
     @Published var pending = [Flow]()
     @Published var selectedPage: Page? = .live
-    @Published var search = "" { didSet { if selectedPage == .history { query() } } }
+    @Published var search = ""
     @Published var draft: Rule?
     let filter = SystemFilter()
     private let worker = Worker()
@@ -43,19 +53,40 @@ final class Monitor: ObservableObject {
     private var tick = 0
     private var generation = 0
     private var nextStorage: [UUID: Flow] = [:]
-    private let rulesKey = "skynet.rules.v1"
+    private let ruleStore = RuleStore(directory: URL.applicationSupportDirectory.appendingPathComponent("Skynet"),
+                                      defaults: .standard)
+    @Published var ruleError = ""
+    @Published var importPreview: RulePreview?
+    @Published var rulesReadable = true
+    @Published var trialStatus = ""
+    private var trial: Acceptance?
+    var testing: Bool { trial != nil }
+    func startTrial() {
+        guard online, !confirmed, !policy.enabled, !testing, pending.isEmpty else { return }
+        trial = Acceptance()
+        trialStatus = "等待扩展确认隔离范围"
+    }
+    func stopTrial(_ reason: String) {
+        guard let trial else { return }
+        if !trial.finished { trial.stop(reason) }
+        self.trial = nil
+        answers.removeAll()
+        trialStatus = trial.status
+    }
     var status: String {
+        if testing { return "隔离验收" }
         if !configured { return "本地观察" }
         if !online { return "扩展未连接" }
         return confirmed ? "规则与询问" : "扩展观察"
     }
 
     init() {
-        if let data = UserDefaults.standard.data(forKey: rulesKey) {
-            if let saved = try? JSONDecoder().decode([Rule].self, from: data),
-               saved.count <= Policy.limit, saved.allSatisfy(\.valid) { policy.rules = saved }
-            else { error = "本地规则无法读取，请检查后再开启拦截。" }
+        do { policy = try ruleStore.load() }
+        catch {
+            rulesReadable = false
+            self.error = "本地规则无法读取。请从有效的备份恢复，原数据尚未覆盖。"
         }
+        filter.diagnostic = { [weak self] in self?.connectionIssue = $0 }
         filter.message = { [weak self] in self?.notice = $0 }
         filter.configured = { [weak self] value in
             guard let self else { return }
@@ -72,7 +103,15 @@ final class Monitor: ObservableObject {
         timer = t
         pulse()
     }
+    func reconnect() {
+        guard configured, !online else { return }
+        filter.disconnect()
+        reset()
+        filter.load()
+        pulse()
+    }
     private func reset() {
+        stopTrial("连接中断，已停止")
         online = false
         confirmed = false
         policy.enabled = false
@@ -87,12 +126,17 @@ final class Monitor: ObservableObject {
         if tick % 4 == 0 { flush() }
         if configured {
             let sent = answers
-            filter.poll(policy: policy, answers: sent) { [weak self] batch, refresh in
+            filter.poll(policy: trial?.policy ?? policy, answers: sent) { [weak self] batch, refresh in
                 guard let self else { return }
                 guard let batch else { self.reset(); return }
                 for id in sent.keys { self.answers[id] = nil }
                 self.online = true
-                self.confirmed = batch.enabled
+                self.confirmed = batch.enabled && batch.trialID == nil
+                if let run = self.trial {
+                    run.process(batch, answers: &self.answers)
+                    if run.finished { self.stopTrial("") }
+                    else if run.status != self.trialStatus { self.trialStatus = run.status }
+                }
                 if self.notice == "已配置，等待扩展连接" { self.notice = "" }
                 self.lost += batch.lost
                 if refresh { self.active.removeAll() }
@@ -124,7 +168,7 @@ final class Monitor: ObservableObject {
         }
     }
     private func prompts() {
-        pending = live.filter { $0.outcome == .ask && answers[$0.id] == nil }
+        pending = live.filter { $0.trialID == nil && $0.outcome == .ask && answers[$0.id] == nil }
             .sorted { ($0.deadline ?? .distantFuture) < ($1.deadline ?? .distantFuture) }
         if pending.isEmpty { panel?.orderOut(nil); return }
         if panel == nil {
@@ -142,27 +186,46 @@ final class Monitor: ObservableObject {
     }
     func answer(_ flow: Flow, allow: Bool, remember: Bool) {
         guard flow.outcome == .ask, let deadline = flow.deadline, deadline > Date() else { return }
-        if remember && !flow.app.key.isEmpty {
-            insert(Rule(appKey: flow.app.key, appName: flow.app.name, allow: allow))
+        guard online, policy.enabled, pending.contains(where: { $0.id == flow.id }) else { return }
+        if remember {
+            guard !flow.app.key.isEmpty else { return }
+            guard change(.insert(Rule(appKey: flow.app.key, appName: flow.app.name, allow: allow))) else {
+                return
+            }
         }
         answers[flow.id] = allow
         prompts()
         pulse()
     }
-    func insert(_ rule: Rule) {
-        guard rule.valid, policy.rules.count < Policy.limit else { error = "请检查条件，规则上限为 512 条。"; return }
-        policy.rules.insert(rule, at: 0)
-        save()
+    @discardableResult
+    func change(_ change: RuleChange) -> Bool {
+        do {
+            if !rulesReadable {
+                guard case .replace = change else { throw RuleProblem.file }
+            }
+            var next = policy
+            next.rules = try change.applying(to: policy.rules)
+            try ruleStore.save(next)
+            policy = next
+            rulesReadable = true
+            ruleError = ""
+            return true
+        } catch {
+            ruleError = error.localizedDescription
+            return false
+        }
     }
-    func delete(_ id: UUID) {
-        policy.rules.removeAll { $0.id == id }
-        save()
+    func setOffline(_ value: OfflineMode) {
+        guard rulesReadable else { return }
+        var next = policy
+        next.offline = value
+        do {
+            try ruleStore.save(next)
+            policy = next
+            ruleError = ""
+        } catch { ruleError = error.localizedDescription }
     }
-    private func save() {
-        do { UserDefaults.standard.set(try JSONEncoder().encode(policy.rules), forKey: rulesKey) }
-        catch { self.error = error.localizedDescription }
-    }
-    private func flush(refresh: Bool = true) {
+    private func flush() {
         guard !nextStorage.isEmpty else { return }
         let rows = Array(nextStorage.values)
         nextStorage.removeAll()
@@ -170,26 +233,73 @@ final class Monitor: ObservableObject {
             do { try worker.database().record(rows) }
             catch { DispatchQueue.main.async { self.error = error.localizedDescription } }
         }
-        if refresh && selectedPage == .history { query() }
     }
-    func query() {
+    // Hold a stable snapshot across pages, drill-downs and exports. Reads and aggregation
+    // stay on the storage queue. Ignore stale search responses after filter changes.
+    func query(reload: Bool = false) {
         queryVersion += 1
-        let version = queryVersion, term = search
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+        let version = queryVersion, filter = criteria
+        pageIndex = 0
+        querying = true
+        if reload {
+            flush()
+            worker.queue.async { [worker] in worker.dataset = nil }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (reload ? 0 : 0.2)) {
             guard self.queryVersion == version else { return }
-            self.flush(refresh: false)
-            self.worker.queue.async {
+            self.worker.queue.async { [worker = self.worker] in
                 do {
-                    let rows = try self.worker.database().find(term)
-                    DispatchQueue.main.async { if self.queryVersion == version { self.history = rows } }
-                } catch { DispatchQueue.main.async { self.error = error.localizedDescription } }
+                    if worker.dataset == nil {
+                        worker.dataset = try worker.database().find("", limit: 10_000).map(TrafficEntry.init)
+                        worker.asOf = Date()
+                    }
+                    let result = TrafficReport(worker.dataset ?? [], query: filter, now: worker.asOf)
+                    DispatchQueue.main.async {
+                        guard self.queryVersion == version else { return }
+                        self.report = result
+                        self.pageIndex = 0
+                        self.querying = false
+                    }
+                } catch {
+                    DispatchQueue.main.async {
+                        guard self.queryVersion == version else { return }
+                        self.report = TrafficReport()
+                        self.querying = false
+                        self.error = error.localizedDescription
+                    }
+                }
             }
         }
     }
+
+    func releaseReport() {
+        queryVersion += 1
+        querying = false
+        report = TrafficReport()
+        worker.queue.async { [worker] in worker.dataset = nil }
+    }
+
+    func exportReport(to url: URL, summary: Bool) {
+        guard !querying, !exporting, report.total.count > 0 else { return }
+        let snapshot = report
+        exporting = true
+        DispatchQueue.global(qos: .utility).async {
+            do {
+                try snapshot.csv(summary: summary).write(to: url, options: .atomic)
+                DispatchQueue.main.async {
+                    self.exporting = false
+                    self.notice = summary ? "已导出 \(snapshot.groups.count) 个分组" : "已导出 \(snapshot.total.count) 条连接"
+                }
+            } catch {
+                DispatchQueue.main.async { self.exporting = false; self.error = error.localizedDescription }
+            }
+        }
+    }
+
     func clearHistory() {
         nextStorage.removeAll()
-        queryVersion += 1
-        history = []
+        releaseReport()
+        pageIndex = 0
         worker.queue.async {
             do { try self.worker.database().clear() }
             catch { DispatchQueue.main.async { self.error = error.localizedDescription } }

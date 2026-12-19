@@ -3,6 +3,7 @@ import SwiftUI
 struct RuleEditor: View {
     @ViewState var rule: Rule
     @ObservedObject var model: Monitor
+    let editing: Bool
     @Environment(\.dismiss) private var dismiss
     @ViewState private var port = ""
     @ViewState private var useIdentity = true
@@ -16,7 +17,7 @@ struct RuleEditor: View {
     }
     var body: some View {
         VStack {
-            Text("新建防火墙规则").font(.title2.bold()).padding(.top)
+            Text(editing ? "编辑防火墙规则" : "新建防火墙规则").font(.title2.bold()).padding(.top)
             Form {
                 if !rule.appKey.isEmpty {
                     Toggle("仅限 \(rule.appName)", isOn: $useIdentity)
@@ -32,10 +33,13 @@ struct RuleEditor: View {
                 TextField("远端端口", text: $port, prompt: Text("1–65535"))
                 Text("已填写的条件须同时满足。至少限定一项应用、地址、域名或端口。系统未提供域名时，域名规则不匹配。").foregroundStyle(.secondary)
             }.formStyle(.grouped)
+            if !model.ruleError.isEmpty { Text(model.ruleError).foregroundStyle(.red) }
             HStack {
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
-                Button("保存到首位") { model.insert(result); dismiss() }.disabled(!result.valid).keyboardShortcut(.defaultAction)
+                Button(editing ? "保存更改" : "保存到首位") {
+                    if model.change(editing ? .edit(result) : .insert(result)) { dismiss() }
+                }.disabled(!result.valid).keyboardShortcut(.defaultAction)
             }.padding()
         }.frame(width: 510, height: 525)
         .onAppear { port = rule.port.map(String.init) ?? "" }
@@ -54,6 +58,7 @@ struct PromptView: View {
                     Text("\(model.pending.count) 条待决定").foregroundStyle(.secondary)
                 }
                 Text("\(f.direction)  ·  \(f.transport)  ·  \(f.title)").font(.headline).textSelection(.enabled)
+                if f.domainHint != nil { Text(f.domainNote).font(.caption).lineLimit(1) }
                 Text(f.app.details).lineLimit(2).help(f.app.details).textSelection(.enabled)
                 Text(f.app.path.isEmpty ? f.endpoint : f.app.path).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
                 if let deadline = f.deadline {
@@ -62,16 +67,17 @@ struct PromptView: View {
                             .monospacedDigit().foregroundStyle(.orange)
                     }
                 }
+                if !model.ruleError.isEmpty { Text(model.ruleError).foregroundStyle(.red).font(.caption) }
                 Divider()
-                Text(f.app.key.isEmpty ? "无法验证应用身份，只能决定本次连接。" : "永久决定适用于此应用的所有目标和方向。").font(.caption)
+                Text(f.app.key.isEmpty ? "无法验证应用身份，只能决定本次连接。" : model.policy.rules.count >= Policy.limit ? "规则已满，只能决定本次连接。" : "永久决定适用于此应用的所有目标和方向。").font(.caption)
                 HStack {
                     Button("本次拒绝") { model.answer(f, allow: false, remember: false) }
                     Button("本次允许") { model.answer(f, allow: true, remember: false) }
                     Spacer()
-                    Button("永久拒绝") { model.answer(f, allow: false, remember: true) }.disabled(f.app.key.isEmpty)
-                    Button("永久允许") { model.answer(f, allow: true, remember: true) }.disabled(f.app.key.isEmpty)
+                    Button("永久拒绝") { model.answer(f, allow: false, remember: true) }.disabled(f.app.key.isEmpty || model.policy.rules.count >= Policy.limit)
+                    Button("永久允许") { model.answer(f, allow: true, remember: true) }.disabled(f.app.key.isEmpty || model.policy.rules.count >= Policy.limit)
                 }
             }
-        }.padding(20).frame(width: 480, height: 300)
+        }.padding(20).frame(width: 480, height: 340)
     }
 }

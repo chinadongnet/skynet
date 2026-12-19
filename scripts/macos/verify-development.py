@@ -15,7 +15,8 @@ def verify(mode, app, base):
     signed = mode == "development"
     require(signed or mode == "check", "Unexpected verification mode")
     team = os.environ.get("TEAM_ID", "")
-    service = f"{team}.{base}.ipc"
+    group = f"{team}.{base}.ipc"
+    build = plistlib.loads((app / "Contents/Info.plist").read_bytes())["CFBundleVersion"]
     ext_id = base + ".filter"
     ext = app / "Contents/Library/SystemExtensions" / (ext_id + ".systemextension")
     for path, identifier in ((app, base), (ext, ext_id)):
@@ -29,8 +30,11 @@ def verify(mode, app, base):
             ne = info["NetworkExtension"]
             require(ne["NEProviderClasses"]["com.apple.networkextension.filter-data"] == "SkynetFilter",
                     "Missing filter provider")
+            require(info["CFBundleVersion"] == build, "Extension build differs from host")
+            suffix = f"{base}.ipc.b{build}"
+            require(ne["NEMachServiceName"].endswith(suffix), "Incorrect versioned service")
             if signed:
-                require(ne["NEMachServiceName"] == service, "Incorrect Mach service name")
+                require(ne["NEMachServiceName"] == f"{team}.{suffix}", "Incorrect Mach service name")
         if not signed:
             continue
         require(team and info["SkynetTeam"] == team, "Unexpected signing team")
@@ -42,7 +46,7 @@ def verify(mode, app, base):
         require(ent.get("com.apple.developer.team-identifier") == team, "Incorrect entitlement team")
         require("content-filter-provider" in ent.get("com.apple.developer.networking.networkextension", []),
                 f"{identifier}: missing development network entitlement")
-        require(service in ent.get("com.apple.security.application-groups", []),
+        require(group in ent.get("com.apple.security.application-groups", []),
                 f"{identifier}: incorrect app group")
         if path == app:
             require(ent.get("com.apple.developer.system-extension.install") is True,
