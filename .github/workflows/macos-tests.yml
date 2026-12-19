@@ -1,7 +1,7 @@
 name: macOS Swift checks
 on:
-  push:
-    branches: ['codex/macos-v*']
+  pull_request:
+    branches: ['feature/macos-mvp', 'codex/macos-*']
 permissions:
   contents: read
 jobs:
