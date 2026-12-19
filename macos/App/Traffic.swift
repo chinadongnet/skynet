@@ -167,6 +167,13 @@ struct TrafficReport {
         }
     }
 
+    static let groupPageSize = 12
+    var groupPages: Int { max(1, (groups.count + Self.groupPageSize - 1) / Self.groupPageSize) }
+    func groupPage(_ index: Int) -> [TrafficTotal] {
+        guard index >= 0, index < groupPages else { return [] }
+        return Array(groups.dropFirst(index * Self.groupPageSize).prefix(Self.groupPageSize))
+    }
+
     static let pageSize = 100
     var pages: Int { max(1, (entries.count + Self.pageSize - 1) / Self.pageSize) }
     func page(_ index: Int) -> [Flow] {

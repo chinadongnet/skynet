@@ -16,6 +16,8 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
     private var clock: DispatchSourceTimer?
     private var policy = Policy()
     private var lastContact = ContinuousClock.now
+    private var lastExchange = ContinuousClock.now
+    private weak var observationClient: NSXPCConnection?
     private var fallback: OfflineRules?
     private var consoleUser: uid_t? {
         var uid: uid_t = 0
@@ -66,6 +68,18 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
         return true
     }
 
+    func keepObservationAlive() {
+        guard let client = NSXPCConnection.current() else { return }
+        state.sync {
+            let uid = client.effectiveUserIdentifier
+            guard ObservationLease.permits(policy: policy,
+                sameConnection: observationClient === client,
+                sameUser: owner == uid && consoleUser == uid,
+                online: online, sinceExchange: lastExchange.duration(to: .now)) else { return }
+            lastContact = .now
+        }
+    }
+
     func exchange(_ data: Data, reply: @escaping (Data) -> Void) {
         var uid: uid_t = 0
         guard let client = NSXPCConnection.current(),
@@ -84,6 +98,8 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
             if req.refresh { domains = DomainCache() }
             owner = uid
             lastContact = .now
+            lastExchange = lastContact
+            observationClient = client
             policy = req.policy
             fallback = OfflineRules(policy: policy, owner: uid, now: lastContact)
             sweep(answers: req.decisions)
@@ -111,6 +127,7 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
         if !preserveOfflineRules { fallback = nil }
         desynced = false
         for id in Array(pending.keys) { finish(id, .offline) }
+        observationClient = nil
         owner = nil
         policy = Policy()
         changes.removeAll()

@@ -36,3 +36,43 @@ struct Recovery {
 
     var shouldReload: Bool { failures == 3 || (failures > 3 && failures.isMultiple(of: 8)) }
 }
+
+// A ping can only bridge a short UI stall in an existing observation session.
+// It cannot establish a session, drain events, change policy or answer prompts.
+enum ObservationLease {
+    static let limit: Duration = .seconds(15)
+    static func permits(policy: Policy, sameConnection: Bool, sameUser: Bool,
+                        online: Bool, sinceExchange: Duration) -> Bool {
+        sameConnection && sameUser && online && !policy.enabled && policy.trial == nil &&
+            sinceExchange >= .zero && sinceExchange < limit
+    }
+}
+
+final class ObservationHeartbeat {
+    private let queue = DispatchQueue(label: "dev.skynet.observation-heartbeat", qos: .utility)
+    private let timer: DispatchSourceTimer
+    private var lastReply: ContinuousClock.Instant?
+    init(send: @escaping () -> Void) {
+        timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.setEventHandler { [weak self] in
+            guard let self, let last = self.lastReply else { return }
+            let age = last.duration(to: .now)
+            if age >= ObservationLease.limit {
+                self.timer.schedule(deadline: .distantFuture)
+            } else if age >= .seconds(1) {
+                send()
+            }
+        }
+        timer.resume()
+    }
+    func acknowledged() {
+        let now = ContinuousClock.now
+        queue.async { [weak self] in
+            self?.lastReply = now
+            // Healthy 500 ms polls postpone the timer without sending extra IPC.
+            self?.timer.schedule(deadline: .now() + .milliseconds(1100),
+                                 repeating: .seconds(1), leeway: .milliseconds(50))
+        }
+    }
+    deinit { timer.cancel() }
+}
