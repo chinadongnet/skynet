@@ -1,4 +1,5 @@
 import SwiftUI
+import SQLite3
 
 // Reuse the app's real timer, configuration coordinator, worker and SQLite store.
 // Only the OS callbacks, network session, lsof source and view types are fixtures.
@@ -56,8 +57,63 @@ func waitUntil(_ condition: () -> Bool, timeout: Double = 3) -> Bool {
     while !condition() && Date() < until { spin(0.02) }
     return condition()
 }
+// On macOS a same-process SQLITE_OPEN_READONLY reader holding a shared lock
+// can cause BEGIN IMMEDIATE on the writer to fail with SQLITE_IOERR_LOCK.
+// Only observe the test's existing temporary database. Never create or migrate it.
+final class FixtureReader {
+    private let db: OpaquePointer
+    init(_ directory: URL) throws {
+        let path = directory.appendingPathComponent("connections.sqlite").path
+        var handle: OpaquePointer?
+        guard sqlite3_open_v2(path, &handle, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK, let handle else {
+            sqlite3_close(handle)
+            throw CocoaError(.fileReadUnknown)
+        }
+        db = handle
+        sqlite3_busy_timeout(db, 1000)
+        guard sqlite3_exec(db, "PRAGMA query_only=ON", nil, nil, nil) == SQLITE_OK else {
+            throw failure
+        }
+    }
+    deinit { sqlite3_close(db) }
+    private var failure: NSError {
+        NSError(domain: "FixtureReader", code: Int(sqlite3_extended_errcode(db)),
+                userInfo: [NSLocalizedDescriptionKey: String(cString: sqlite3_errmsg(db))])
+    }
+    func rows() throws -> [Flow] {
+        var statement: OpaquePointer?
+        let sql = "SELECT payload FROM flows ORDER BY started DESC, id DESC"
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { throw failure }
+        defer { sqlite3_finalize(statement) }
+        var result = [Flow]()
+        let decoder = JSONDecoder()
+        while true {
+            let rc = sqlite3_step(statement)
+            if rc == SQLITE_DONE { return result }
+            guard rc == SQLITE_ROW, let bytes = sqlite3_column_blob(statement, 0) else { throw failure }
+            let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 0)))
+            result.append(try decoder.decode(Flow.self, from: data))
+        }
+    }
+
+    func checkLocking() throws {
+        // Hold a real read transaction while another connection reserves the writer lock.
+        check(sqlite3_exec(db, "DELETE FROM flows WHERE 0", nil, nil, nil) == SQLITE_READONLY,
+              "fixture reader cannot write")
+        var writer: OpaquePointer?
+        defer { sqlite3_close(writer) }
+        check(sqlite3_open_v2(sqlite3_db_filename(db, "main"), &writer, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK,
+              "open second connection to fixture")
+        guard sqlite3_exec(db, "BEGIN", nil, nil, nil) == SQLITE_OK else { throw failure }
+        defer { sqlite3_exec(db, "ROLLBACK", nil, nil, nil) }
+        _ = try rows()
+        check(sqlite3_exec(writer, "BEGIN IMMEDIATE; ROLLBACK", nil, nil, nil) == SQLITE_OK,
+              "reader does not prevent writer from reserving a lock")
+    }
+}
+
 func test(_ label: String, supported: Bool = true,
-          _ exercise: (Monitor, TestFilter, History) throws -> Void) throws {
+          _ exercise: (Monitor, TestFilter, FixtureReader) throws -> Void) throws {
     let id = "SkynetStartup-" + UUID().uuidString
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(id)
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -65,13 +121,14 @@ func test(_ label: String, supported: Bool = true,
     filter.supported = supported
     let monitor = Monitor(directory: dir, defaults: UserDefaults(suiteName: id)!, filter: filter)
     check(waitUntil { monitor.retention != nil }, "isolated database opened")
-    let history = try History(dir.appendingPathComponent("connections.sqlite").path, readOnly: true)
+    let history = try FixtureReader(dir)
     try exercise(monitor, filter, history)
     check(monitor.storageIssue.isEmpty && monitor.error.isEmpty, label)
 }
 func noSample() -> Bool { began.wait(timeout: .now()) == .timedOut }
 
 try test("delayed startup") { monitor, filter, history in
+    try history.checkLocking()
     spin(2.15)
     check(monitor.source == .checking && !monitor.online, "pending across multiple timer ticks")
     check(noSample() && monitor.live.isEmpty, "no speculative lsof")
@@ -85,11 +142,11 @@ try test("delayed startup") { monitor, filter, history in
     filter.reply(.success(true))
     check(monitor.preferenceIssue.isEmpty && monitor.configured && !monitor.online, "enabled awaits handshake")
     check(filter.polls > 0 && noSample(), "extension unavailable does not imply local")
-    check(try history.find("").isEmpty, "delayed enabled read never writes a snapshot")
+    check(try history.rows().isEmpty, "delayed enabled read never writes a snapshot")
     filter.sendBatch = true
     check(waitUntil { monitor.online }, "extension first batch")
-    check(waitUntil { (try? history.find("").count) == 1 }, "system record reaches SQLite")
-    let rows = try history.find("")
+    check(waitUntil { (try? history.rows().count) == 1 }, "system record reaches SQLite")
+    let rows = try history.rows()
     check(rows.first?.direction == "出站" && rows.first?.received == 42, "only extension data")
     filter.load()
     filter.reply(.success(true))
@@ -108,25 +165,25 @@ try test("timeout") { monitor, filter, history in
     late(.success(false))
     spin(0.1)
     check(monitor.source == .system && monitor.preferenceIssue.isEmpty, "ignore timed-out reply")
-    check(try history.find("").isEmpty && noSample(), "timeout leaves storage clean")
+    check(try history.rows().isEmpty && noSample(), "timeout leaves storage clean")
 }
 try test("disabled") { monitor, filter, history in
     release.signal()
     filter.reply(.success(false))
     check(began.wait(timeout: .now() + 1) == .success, "first local sample starts promptly")
-    check(waitUntil { (try? history.find("").count) == 1 }, "local storage enabled")
+    check(waitUntil { (try? history.rows().count) == 1 }, "local storage enabled")
     check(monitor.source == .local && monitor.live == [fixture] && filter.polls == 0, "local capture works")
     NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.willSleepNotification, object: nil)
     NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
     check(monitor.source == .checking, "wake cannot reuse disabled state")
     filter.reply(.success(true))
     check(noSample() && monitor.configured, "enabled while asleep")
-    check(try history.find("") == [fixture], "legitimate historical snapshots retained")
+    check(try history.rows() == [fixture], "legitimate historical snapshots retained")
 }
 try test("local-only build", supported: false) { monitor, filter, history in
     release.signal()
     check(began.wait(timeout: .now() + 1) == .success, "local-only build starts immediately")
-    check(waitUntil { (try? history.find("").count) == 1 }, "local-only storage")
+    check(waitUntil { (try? history.rows().count) == 1 }, "local-only storage")
     check(monitor.source == .local && filter.completions.isEmpty, "no OS preferences required")
 }
 try test("in-flight result and wake") { monitor, filter, history in
@@ -147,7 +204,7 @@ try test("in-flight result and wake") { monitor, filter, history in
     check(monitor.source == .checking && !monitor.online, "revalidate after resume")
     filter.reply(.success(true))
     check(monitor.configured && noSample(), "no fallback on resume")
-    check(try history.find("").isEmpty, "no stale write after resume")
+    check(try history.rows().isEmpty, "no stale write after resume")
 }
 try test("independent live feed") { monitor, filter, history in
     filter.reply(.success(true))
@@ -179,7 +236,7 @@ try test("independent live feed") { monitor, filter, history in
         send([flow])
     }
     check(global == 0 && table == 0 && menu == 0, "hidden updates stay isolated")
-    check(waitUntil { (try? history.find("").first?.received) == 100 }, "hidden counters still saved")
+    check(waitUntil { (try? history.rows().first?.received) == 100 }, "hidden counters still saved")
     monitor.selectedPage = .live
     let before = global
     feed.setVisible(true)
@@ -251,7 +308,7 @@ try test("report lifecycle") { monitor, filter, history in
     monitor.criteria.byteState = .final
     check(waitUntil { !monitor.querying } && monitor.report.total.received == 19 && monitor.report.total.sentReports == 1,
           "late close counted once")
-    check(try history.find("") == [flow], "SQLite replaces waiting row with closed row")
+    check(try history.rows() == [flow], "SQLite replaces waiting row with closed row")
 }
 
 
