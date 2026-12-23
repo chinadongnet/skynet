@@ -42,6 +42,23 @@ final class LiveFeed: ObservableObject {
     private var order: [UUID]?
     private var cached: [Flow]?
     private(set) var active = [UUID: Flow]()
+    let bytesChanged = PassthroughSubject<Void, Never>()
+    private var classifications = [UUID: (scope: DomainScope, direct: Bool)]()
+
+    func domains(for rows: [Flow]) -> DomainCounts {
+        var result = DomainCounts()
+        for flow in rows where flow.trialID == nil {
+            let info: (scope: DomainScope, direct: Bool)
+            if let cached = classifications[flow.id] {
+                info = cached
+            } else {
+                info = (flow.domainScope, flow.namedHost != nil)
+                classifications[flow.id] = info
+            }
+            result.add(flow, scope: info.scope, hasDirect: info.direct)
+        }
+        return result
+    }
 
     var rows: [Flow] {
         if let cached { return cached }
@@ -65,19 +82,29 @@ final class LiveFeed: ObservableObject {
     }
 
     func apply(_ flows: [Flow], snapshot: Bool) {
-        var changed = false
+        var changed = false, refreshTable = false
         if snapshot {
             var next = [UUID: Flow]()
             for row in flows { next[row.id] = row.closed ? nil : row }
             guard next != active else { return }
+            classifications.removeAll(keepingCapacity: true)
             active = next
             order = nil
+            refreshTable = true
         } else {
             for row in flows {
                 let old = active[row.id]
                 let next = row.closed ? nil : row
                 guard old != next else { continue }
                 if old?.start != next?.start { order = nil }
+                // Comparing all remaining fields keeps any new metadata visible.
+                var previous = old
+                previous?.received = row.received
+                previous?.sent = row.sent
+                if previous != next {
+                    classifications[row.id] = nil
+                    refreshTable = true
+                }
                 active[row.id] = next
                 changed = true
             }
@@ -85,8 +112,9 @@ final class LiveFeed: ObservableObject {
         }
         cached = nil
         if count.value != active.count { count.value = active.count }
-        if visible { objectWillChange.send() }
-        else { dirty = true }
+        if !visible { dirty = true }
+        else if refreshTable { objectWillChange.send() }
+        else { bytesChanged.send() }
     }
 }
 

@@ -32,6 +32,7 @@
 		B38C7F567BD7F06FE731F520 /* Domains.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDE10BB0A0ED48057C9CD2C0 /* Domains.swift */; };
 		B5BE63153DE78D24186422B8 /* Observer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8288117A22995FAADADFFA1B /* Observer.swift */; };
 		B675FF16332C127280271C18 /* Identity.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB552AE93B6DC2F0BD3EBAEA /* Identity.swift */; };
+		4F1D24FDB8E379D9496FB870 /* LiveGrid.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F27F90664AB4E56B1FDCE4E /* LiveGrid.swift */; };
 		F04EBF84709812C14DE131C7 /* Monitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = E619B0D683F83F46151DB992 /* Monitor.swift */; };
 /* End PBXBuildFile section */
 
@@ -84,6 +85,7 @@
 		C0647CF75FACB3C4BEC73E56 /* Skynet.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; path = Skynet.entitlements; sourceTree = "<group>"; };
 		D686B7775BA863479814B198 /* Cocoa.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Cocoa.framework; path = Platforms/MacOSX.platform/Developer/SDKs/MacOSX15.0.sdk/System/Library/Frameworks/Cocoa.framework; sourceTree = DEVELOPER_DIR; };
 		DEC8B660CFF626FE0D10886A /* dev.skynet.firewall.filter.systemextension */ = {isa = PBXFileReference; explicitFileType = "wrapper.system-extension"; includeInIndex = 0; path = "$(SKYNET_BASE_ID).filter.systemextension"; sourceTree = BUILT_PRODUCTS_DIR; };
+		7F27F90664AB4E56B1FDCE4E /* LiveGrid.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LiveGrid.swift; sourceTree = "<group>"; };
 		E619B0D683F83F46151DB992 /* Monitor.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Monitor.swift; sourceTree = "<group>"; };
 		EEBE0A12789EBC57ED979649 /* History.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = History.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -181,6 +183,7 @@
 				B188C6AD1D3A89722137A6C3 /* Acceptance.swift */,
 				EEBE0A12789EBC57ED979649 /* History.swift */,
 				76B3EC191D2E29DD11905C1F /* Info.plist */,
+				7F27F90664AB4E56B1FDCE4E /* LiveGrid.swift */,
 				E619B0D683F83F46151DB992 /* Monitor.swift */,
 				8288117A22995FAADADFFA1B /* Observer.swift */,
 				C0647CF75FACB3C4BEC73E56 /* Skynet.entitlements */,
@@ -330,6 +333,7 @@
 				12AB3456789ABCDEF0000011 /* HTTPDiagnosticsView.swift in Sources */,
 				8FE7A8101B6BF1F5841EFEE9 /* Acceptance.swift in Sources */,
 				41029136CF90D9612FE8B964 /* History.swift in Sources */,
+				4F1D24FDB8E379D9496FB870 /* LiveGrid.swift in Sources */,
 				F04EBF84709812C14DE131C7 /* Monitor.swift in Sources */,
 				B5BE63153DE78D24186422B8 /* Observer.swift in Sources */,
 				4687461C2FA486A94EE99AAA /* Skynet.swift in Sources */,
@@ -471,7 +475,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 15;
+				CURRENT_PROJECT_VERSION = 16;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_NS_ASSERTIONS = NO;
@@ -485,7 +489,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
-				MARKETING_VERSION = 0.2.3;
+				MARKETING_VERSION = 0.2.4;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -534,7 +538,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 15;
+				CURRENT_PROJECT_VERSION = 16;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -554,7 +558,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
-				MARKETING_VERSION = 0.2.3;
+				MARKETING_VERSION = 0.2.4;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
