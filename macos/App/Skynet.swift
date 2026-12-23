@@ -49,11 +49,6 @@ enum Page: String, CaseIterable, Identifiable {
     }
 }
 
-private func bytes(_ n: UInt64?) -> String {
-    guard let n else { return "—" }
-    return ByteCountFormatter.string(fromByteCount: Int64(clamping: n), countStyle: .file)
-}
-
 // Only the live table subscribes to the high-frequency feed. Track its own
 // window so a visible prompt or menu cannot resume a hidden table.
 private struct LiveWindow: NSViewRepresentable {
@@ -109,7 +104,7 @@ struct Dashboard: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Label(model.status, systemImage: model.confirmed ? "shield.fill" : "eye")
                         .foregroundStyle(model.confirmed ? Color.green : .secondary)
-                    Text("Skynet 0.2.3  ·  Apple Silicon").font(.caption).foregroundStyle(.secondary)
+                    Text("Skynet 0.2.4  ·  Apple Silicon").font(.caption).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading).padding()
             }
         } detail: {
@@ -184,8 +179,7 @@ struct Dashboard: View {
 
     private var connections: some View {
         let rows = flows
-        let metrics = model.selectedPage == .history ? model.report.domains :
-            rows.reduce(into: DomainCounts()) { if $1.trialID == nil { $0.add($1) } }
+        let metrics = model.selectedPage == .history ? model.report.domains : model.feed.domains(for: rows)
         return VStack(spacing: 0) {
             if model.selectedPage == .history {
                 TrafficControls(model: model)
@@ -221,19 +215,25 @@ struct Dashboard: View {
                 .help("实时按列表、历史按全部匹配记录统计，不含隔离验收。可归属范围排除入站、本地与特殊地址、DNS 和发现服务。全量含 DNS 查询名。原始非空率 \(DomainCounts.ratio(metrics.original, metrics.total))")
                 Divider()
             }
-            Table(rows, selection: $selection) {
-                TableColumn("应用") { f in Text(f.app.name).lineLimit(1).help([f.app.details, f.app.path].filter { !$0.isEmpty }.joined(separator: "\n")) }.width(min: 115, ideal: 165)
-                TableColumn("远端") { f in Text(f.title).lineLimit(1).help(f.endpoint + "\n" + f.domainNote) }.width(min: 155, ideal: 220)
-                TableColumn("协议") { f in Text(f.transport) }.width(42)
-                TableColumn("方向") { f in Text(f.direction) }.width(42)
-                TableColumn("接收") { f in Text(bytes(f.received)).monospacedDigit() }.width(72)
-                TableColumn("发送") { f in Text(bytes(f.sent)).monospacedDigit() }.width(72)
-                TableColumn("决定") { f in
-                    Text(f.outcome.rawValue).foregroundStyle(f.outcome.denied ? Color.red : f.outcome == .ask ? .orange : .secondary)
-                }.width(65)
-                TableColumn("开始") { f in Text(f.start, style: .time).monospacedDigit() }.width(88)
+            Group {
+                if model.selectedPage == .history {
+                    Table(rows, selection: $selection) {
+                        TableColumn("应用") { f in Text(f.app.name).lineLimit(1).help([f.app.details, f.app.path].filter { !$0.isEmpty }.joined(separator: "\n")) }.width(min: 115, ideal: 165)
+                        TableColumn("远端") { f in Text(f.title).lineLimit(1).help(f.endpoint + "\n" + f.domainNote) }.width(min: 155, ideal: 220)
+                        TableColumn("协议") { f in Text(f.transport) }.width(42)
+                        TableColumn("方向") { f in Text(f.direction) }.width(42)
+                        TableColumn("接收") { f in Text(bytes(f.received)).monospacedDigit() }.width(72)
+                        TableColumn("发送") { f in Text(bytes(f.sent)).monospacedDigit() }.width(72)
+                        TableColumn("决定") { f in
+                            Text(f.outcome.rawValue).foregroundStyle(f.outcome.denied ? Color.red : f.outcome == .ask ? .orange : .secondary)
+                        }.width(65)
+                        TableColumn("开始") { f in Text(f.start, style: .time).monospacedDigit() }.width(88)
+                    }
+                    .id(model.pageIndex)
+                } else {
+                    LiveGrid(rows: rows, feed: model.feed, selection: $selection)
+                }
             }
-            .id(model.pageIndex)
             .overlay {
                 if rows.isEmpty { ContentUnavailableView("暂无匹配连接", systemImage: "network") }
             }
@@ -274,7 +274,7 @@ struct Dashboard: View {
             }
             Spacer()
             if model.online && !rows.isEmpty {
-                let known = rows.filter { $0.app.identified }.count
+                let known = rows.reduce(0) { $0 + ($1.app.identified ? 1 : 0) }
                 Text("已识别 \(known)/\(rows.count)").monospacedDigit().font(.callout)
                     .help("当前列表中有应用路径或签名标识的连接。仅建连进程不计入。")
             }

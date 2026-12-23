@@ -222,10 +222,11 @@ try test("independent live feed") { monitor, filter, history in
     send([second, flow], snapshot: true)
     let feed = monitor.feed
     check(monitor.live == [flow, second] && feed.count.value == 2, "initial order and count")
-    var global = 0, table = 0, menu = 0
+    var global = 0, table = 0, menu = 0, byteUpdates = 0
     let subscriptions = [
         monitor.objectWillChange.sink { global += 1 },
         feed.objectWillChange.sink { table += 1 },
+        feed.bytesChanged.sink { byteUpdates += 1 },
         feed.count.objectWillChange.sink { menu += 1 }
     ]
     defer { withExtendedLifetime(subscriptions) {} }
@@ -235,7 +236,7 @@ try test("independent live feed") { monitor, filter, history in
         flow.received = UInt64(i)
         send([flow])
     }
-    check(global == 0 && table == 0 && menu == 0, "hidden updates stay isolated")
+    check(global == 0 && table == 0 && menu == 0 && byteUpdates == 0, "hidden updates stay isolated")
     check(waitUntil { (try? history.rows().first?.received) == 100 }, "hidden counters still saved")
     monitor.selectedPage = .live
     let before = global
@@ -247,7 +248,13 @@ try test("independent live feed") { monitor, filter, history in
     check(table == 1 && global == before && menu == 0, "identical snapshot and delta suppressed")
     second.sent = 12
     send([second])
-    check(table == 2 && monitor.live == [flow, second], "counter changes reuse sorted order")
+    check(table == 1 && byteUpdates == 1 && monitor.live == [flow, second], "counter-only update bypasses table")
+    send([second])
+    check(byteUpdates == 1, "identical counters do not touch cells")
+    second.domain = "new.example.com"
+    second.received = 0
+    send([second])
+    check(table == 2 && byteUpdates == 1 && monitor.live == [flow, second], "metadata and counters refresh together")
     second.start = flow.start.addingTimeInterval(1)
     send([second])
     check(table == 3 && monitor.live == [second, flow], "updated start invalidates order")
@@ -311,5 +318,101 @@ try test("report lifecycle") { monitor, filter, history in
     check(try history.rows() == [flow], "SQLite replaces waiting row with closed row")
 }
 
+
+@MainActor
+func checkLiveGrid() {
+    _ = NSApplication.shared
+    let feed = LiveFeed()
+    feed.setVisible(true)
+    var selection: UUID?
+    let binding = Binding<UUID?>(get: { selection }, set: { selection = $0 })
+    let grid = LiveGrid.Coordinator(feed, binding)
+    let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 1040, height: 260))
+    scroll.documentView = grid.table
+    let window = NSWindow(contentRect: scroll.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+    window.contentView = scroll
+    func render(_ rows: [Flow]) {
+        grid.render(rows, selection: binding)
+        scroll.layoutSubtreeIfNeeded()
+        grid.table.layoutSubtreeIfNeeded()
+    }
+    func cell(_ column: Int, _ row: Int) -> NSTextField {
+        guard let field = grid.table.view(atColumn: column, row: row, makeIfNecessary: true) as? NSTextField
+        else { fatalError("missing live cell") }
+        return field
+    }
+    var first = fixture
+    first.direction = "出站"
+    first.ip = "198.18.0.1"
+    var second = first
+    second.id = UUID()
+    second.start = first.start.addingTimeInterval(-1)
+    second.domain = "second.example.org"
+    feed.apply([second, first], snapshot: true)
+    render(feed.rows)
+    check(grid.table.numberOfRows == 2 && grid.table.numberOfColumns == 8, "native grid dimensions")
+    check(cell(1, 1).stringValue == second.title && cell(4, 0).stringValue == "—", "initial endpoint and missing report")
+    check(feed.domains(for: feed.rows).known == 1, "full live domain count")
+    check(feed.domains(for: [first]).known == 0, "filtered live domain count")
+    grid.table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+    check(selection == first.id, "selection reaches detail pane")
+    let field = cell(4, 0)
+    first.received = 0
+    first.sent = UInt64.max
+    feed.apply([first], snapshot: false)
+    check(field.stringValue == bytes(0) && cell(5, 0).stringValue == bytes(UInt64.max), "byte cells change without a render")
+    check(grid.table.selectedRow == 0 && field === cell(4, 0), "counter update preserves row and cell")
+    feed.setVisible(false)
+    first.received = 4096
+    feed.apply([first], snapshot: false)
+    check(field.stringValue == bytes(0), "hidden counter waits")
+    feed.setVisible(true)
+    render(feed.rows)
+    check(cell(4, 0).stringValue == bytes(4096), "latest count on resume")
+    second.start = first.start.addingTimeInterval(1)
+    first.domain = "new.example.org"
+    first.sent = 7
+    feed.apply([second, first], snapshot: false)
+    render(feed.rows)
+    check(grid.table.selectedRow == 1 && selection == first.id, "selection follows reordered ID")
+    check(cell(1, 1).stringValue == first.title && cell(5, 1).stringValue == bytes(7), "reordered endpoint and bytes")
+    check(feed.domains(for: feed.rows).known == 2, "domain cache invalidated by name change")
+    first.ip = "127.0.0.1"
+    feed.apply([first], snapshot: false)
+    check(feed.domains(for: feed.rows).eligible == 1, "cache invalidated by endpoint change")
+    render([second])
+    check(grid.table.numberOfRows == 1 && grid.table.selectedRow == -1, "filter does not select a different ID")
+    var many = (0..<80).map { index -> Flow in
+        var row = first
+        row.id = UUID()
+        row.start = first.start.addingTimeInterval(-Double(index))
+        return row
+    }
+    feed.apply(many, snapshot: true)
+    render(feed.rows)
+    many[79].received = 123456
+    feed.apply([many[79]], snapshot: false)
+    grid.table.scrollRowToVisible(79)
+    grid.table.layoutSubtreeIfNeeded()
+    check(cell(4, 79).stringValue == bytes(123456), "newly visible row reads current counter")
+    many[79].closed = true
+    feed.apply([many[79]], snapshot: false)
+    render(feed.rows)
+    check(grid.table.numberOfRows == 79 && feed.active[many[79].id] == nil, "closed row removed")
+    first.domain = ""
+    first.ip = "198.18.0.1"
+    first.trialID = UUID()
+    feed.apply([first], snapshot: true)
+    check(feed.domains(for: feed.rows).total == 0, "trial excluded after snapshot")
+    first.trialID = nil
+    first.domainHint = DomainHint(name: "hint.example.org", origin: .dnsAnswer)
+    feed.apply([first], snapshot: true)
+    let stats = feed.domains(for: feed.rows)
+    check(stats.eligible == 1 && stats.dnsHints == 1 && stats.direct == 0, "replaced snapshot reclassifies inferred name")
+    feed.apply([], snapshot: true)
+    render(feed.rows)
+    check(grid.table.numberOfRows == 0 && feed.domains(for: feed.rows).total == 0, "empty snapshot")
+}
+MainActor.assumeIsolated { checkLiveGrid() }
 
 print("PASS \(checks) startup, source-transition and live refresh checks")
