@@ -31,6 +31,8 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
     private var desynced = false
     private let identities = IdentityCache()
     private var domains = DomainCache()
+    // At most one timestamp per active, eligible socket. Never retained in history.
+    private var domainStarts = [UUID: TimeInterval]()
     private var unresolved = [UUID: Data]()
     private var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
     private var online: Bool { owner != nil && lastContact.duration(to: .now) < .seconds(3) }
@@ -95,7 +97,7 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
         let batch = state.sync { () -> Batch? in
             guard req.acceptable(continuing: owner == uid && online) else { return nil }
             if owner != uid || !online { reset() }
-            if req.refresh { domains = DomainCache() }
+            if req.refresh { domains = DomainCache(); domainStarts.removeAll() }
             owner = uid
             lastContact = .now
             lastExchange = lastContact
@@ -134,6 +136,7 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
         active.removeAll()
         unresolved.removeAll()
         domains = DomainCache()
+        domainStarts.removeAll()
         lost = 0
     }
 
@@ -177,6 +180,7 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
         flow.outcome = result
         flow.deadline = nil
         flow.closed = result.denied
+        if flow.closed { domainStarts[id] = nil }
         active[id] = flow.closed ? nil : flow
         publish(flow)
         resumeFlow(item.socket, with: verdict(result, flow: flow))
@@ -197,7 +201,7 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
             switch host {
             case .ipv4(let address): ip = "\(address)"
             case .ipv6(let address): ip = String("\(address)".prefix { $0 != "%" })
-            case .name(let name, _): if domain.isEmpty { domain = name }
+            case .name(let name, _): domain = Flow.endpointName(domain, name)
             @unknown default: break
             }
         }
@@ -246,7 +250,12 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
             }
             record.outcome = outcome
             record.closed = outcome.denied
-            if !record.closed { active[record.id] = record }
+            if !record.closed {
+                active[record.id] = record
+                if record.trialID == nil, record.namedHost == nil, record.domainScope == .eligible {
+                    domainStarts[record.id] = uptime
+                }
+            }
             publish(record)
             if app.source == "unknown", changes.rows[record.id] != nil || !record.closed {
                 unresolved[record.id] = data
@@ -266,7 +275,7 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
         let answers = DNSMetadata.answers(readBytes, expected: name)
         if !answers.isEmpty {
             state.sync {
-                guard online, active[record.id]?.start == record.start else { return }
+                guard online, record.trialID == nil, active[record.id]?.start == record.start else { return }
                 for answer in answers {
                     domains.remember(app: record.app, address: answer.address,
                                      hint: DomainHint(name: name, origin: .dnsAnswer),
@@ -292,13 +301,17 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
                     switch host {
                     case .ipv4(let address): record.ip = address.debugDescription
                     case .ipv6(let address): record.ip = String(address.debugDescription.prefix { $0 != "%" })
-                    case .name(let name, _): if record.namedHost == nil { record.domain = name }
+                    case .name(let name, _): record.domain = Flow.endpointName(record.domain, name)
                     @unknown default: break
                     }
                 }
-                if oldIP != record.ip || oldPort != record.port || oldName != record.domain {
+                if record.trialID == nil && (oldIP != record.ip || oldPort != record.port || oldName != record.domain) {
                     self.domains.apply(&record, now: self.uptime)
                 }
+            }
+            if let started = self.domainStarts[id] {
+                self.domains.reconcile(&record, started: started, now: self.uptime)
+                if report.event == .flowClosed || record.namedHost != nil { self.domainStarts[id] = nil }
             }
             record.received = UInt64(report.bytesInboundCount)
             record.sent = UInt64(report.bytesOutboundCount)

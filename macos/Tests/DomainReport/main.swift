@@ -26,7 +26,8 @@ sqlite3_bind_double(statement, 2, end.timeIntervalSince1970)
 var stats = DomainCounts(), cache = DomainCache(), legacy = 0
 let decoder = JSONDecoder()
 var proxyRange = DomainCounts(), port3478 = DomainCounts()
-var protocols = [String: DomainCounts]()
+var protocols = [String: DomainCounts](), proxyProtocols = [String: DomainCounts]()
+var predictions = 0, mismatches = 0
 while true {
     let result = sqlite3_step(statement)
     if result == SQLITE_DONE { break }
@@ -35,10 +36,25 @@ while true {
     else { fail("Incomplete or unreadable history") }
     if flow.trialID != nil || flow.domainScope == .snapshot { continue }
     if flow.domainSchema != 1 { legacy += 1 }
-    if replay { cache.apply(&flow, now: flow.start.timeIntervalSince1970) }
+    if replay {
+        let time = flow.start.timeIntervalSince1970
+        if let expected = flow.namedHost, flow.domainScope == .eligible {
+            var masked = flow
+            masked.domain = ""
+            cache.apply(&masked, now: time)
+            if let predicted = masked.domainHint {
+                predictions += 1
+                if predicted.name != expected { mismatches += 1 }
+            }
+        }
+        cache.apply(&flow, now: time)
+    }
     stats.add(flow)
     if flow.port == 3478 { port3478.add(flow) }
-    if flow.proxyRange { proxyRange.add(flow) }
+    if flow.proxyRange {
+        proxyRange.add(flow)
+        proxyProtocols[flow.transport, default: DomainCounts()].add(flow)
+    }
     protocols[flow.transport, default: DomainCounts()].add(flow)
 }
 guard stats.total > 0 else { fail("No retained extension records in that interval") }
@@ -51,8 +67,12 @@ print("198.18/15 direct=\(ratio(proxyRange.eligibleDirect,proxyRange.eligible)) 
 print("port_3478 eligible=\(ratio(port3478.known,port3478.eligible)) unknown=\(port3478.eligible-port3478.known)")
 for scope in [DomainScope.inbound, .dns, .local] { print("\(scope.rawValue)=\(stats.excluded[scope,default:0])") }
 for transport in ["TCP","UDP"] {
+    if let group = proxyProtocols[transport] {
+        print("198.18/15 \(transport) eligible=\(ratio(group.known,group.eligible)) unknown=\(group.eligible-group.known)")
+    }
     if let item = protocols[transport] { print("\(transport) eligible=\(ratio(item.known,item.eligible))") }
 }
-if !replay, legacy == 0, let passed = stats.targetReached {
-    print("eligible >= 95%: \(passed)")
+if replay { print("masked_direct_predictions=\(predictions) mismatches=\(mismatches)") }
+if !replay, legacy == 0, let passed = stats.targetReached, let gap = stats.missingToExceed95 {
+    print("eligible > 95%: \(passed) additional_needed=\(gap)")
 } else { print("target not evaluated") }
