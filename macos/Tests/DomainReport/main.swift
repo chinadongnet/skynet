@@ -27,6 +27,7 @@ var stats = DomainCounts(), cache = DomainCache(), legacy = 0
 let decoder = JSONDecoder()
 var proxyRange = DomainCounts(), port3478 = DomainCounts()
 var protocols = [String: DomainCounts](), proxyProtocols = [String: DomainCounts]()
+var gaps = [DomainGap: Int]()
 var predictions = 0, mismatches = 0
 while true {
     let result = sqlite3_step(statement)
@@ -50,6 +51,7 @@ while true {
         cache.apply(&flow, now: time)
     }
     stats.add(flow)
+    if let gap = DomainGap.classify(flow) { gaps[gap, default: 0] += 1 }
     if flow.port == 3478 { port3478.add(flow) }
     if flow.proxyRange {
         proxyRange.add(flow)
@@ -58,11 +60,14 @@ while true {
     protocols[flow.transport, default: DomainCounts()].add(flow)
 }
 guard stats.total > 0 else { fail("No retained extension records in that interval") }
+guard gaps.values.reduce(0, +) == stats.eligible - stats.known else { fail("Inconsistent unknown domain counts") }
 let ratio = DomainCounts.ratio
 print("mode=\(replay ? "replay (prior names only)" : "recorded") legacy=\(legacy) total=\(stats.total)")
 print("raw_nonempty=\(ratio(stats.original,stats.total)) direct=\(ratio(stats.direct,stats.total)) all_with_hints=\(ratio(stats.covered,stats.total))")
 print("eligible_direct=\(ratio(stats.eligibleDirect,stats.eligible)) eligible_with_hints=\(ratio(stats.known,stats.eligible))")
 print("dns_answers=\(stats.dnsHints) prior_flows=\(stats.priorHints) eligible_unknown=\(stats.eligible-stats.known)")
+let groups = DomainGap.allCases.map { "\($0.rawValue)=\(gaps[$0, default: 0])" }
+print("unknown_by_group " + groups.joined(separator: " "))
 print("198.18/15 direct=\(ratio(proxyRange.eligibleDirect,proxyRange.eligible)) with_hints=\(ratio(proxyRange.known,proxyRange.eligible)) dns_answers=\(proxyRange.dnsHints)")
 print("port_3478 eligible=\(ratio(port3478.known,port3478.eligible)) unknown=\(port3478.eligible-port3478.known)")
 for scope in [DomainScope.inbound, .dns, .local] { print("\(scope.rawValue)=\(stats.excluded[scope,default:0])") }
