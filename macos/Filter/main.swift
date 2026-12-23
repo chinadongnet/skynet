@@ -306,7 +306,7 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
                     }
                 }
                 if record.trialID == nil && (oldIP != record.ip || oldPort != record.port || oldName != record.domain) {
-                    self.domains.apply(&record, now: self.uptime)
+                    self.domains.endpointChanged(&record, previousIP: oldIP, now: self.uptime)
                 }
             }
             if let started = self.domainStarts[id] {

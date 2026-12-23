@@ -345,6 +345,41 @@ lateMiss = target
 lateCache.reconcile(&lateMiss, started: 10, now: 21)
 check(lateMiss.domainHint == nil, "session reset")
 
+// Reports may fill a missing endpoint long after the connection started.
+do {
+    var cache = DomainCache()
+    var probe = target
+    cache.remember(app: app, address: address, hint: dnsHint, ttl: 30, now: 13)
+    cache.endpointChanged(&probe, previousIP: "", now: 16)
+    cache.reconcile(&probe, started: 10, now: 16)
+    check(probe.domainHint == nil, "late endpoint cannot restart the evidence window")
+    cache.endpointChanged(&probe, previousIP: "", now: 16)
+    cache.reconcile(&probe, started: 11, now: 16)
+    check(probe.domainHint == dnsHint, "delayed endpoint accepts timely evidence")
+    probe.port = 8443
+    cache.endpointChanged(&probe, previousIP: target.ip, now: 17)
+    check(probe.domainHint == dnsHint, "port-only update retains valid attribution")
+    probe.ip = "::ffff:198.18.0.1"
+    cache.endpointChanged(&probe, previousIP: target.ip, now: 17)
+    check(probe.domainHint == dnsHint, "mapped alias retains the existing hint")
+    probe.port = 53
+    cache.endpointChanged(&probe, previousIP: target.ip, now: 18)
+    check(probe.domainHint == nil, "service reclassification drops stale hint")
+    probe = target
+    cache.apply(&probe, now: 19)
+    probe.ip = "198.18.0.2"
+    cache.endpointChanged(&probe, previousIP: target.ip, now: 20)
+    check(probe.domainHint == nil, "address change clears the previous hint")
+    probe.domain = "late.example.com"
+    let currentIP = probe.ip
+    cache.endpointChanged(&probe, previousIP: currentIP, now: 21)
+    var subsequent = probe
+    subsequent.domain = ""
+    cache.apply(&subsequent, now: 22)
+    check(subsequent.domainHint == DomainHint(name: probe.domain, origin: .priorFlow),
+          "late direct system name still seeds subsequent connections")
+}
+
 // The historical proxy and port counters can overlap. Each eligible miss gets one group.
 do {
     var row = target

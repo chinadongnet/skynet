@@ -196,6 +196,21 @@ struct DomainCache {
         entries[key] = item
     }
 
+    // An address learned from a later report is not a new connection. Only a
+    // direct name can seed the cache here. Let reconcile check the original clock.
+    mutating func endpointChanged(_ flow: inout Flow, previousIP: String, now: TimeInterval) {
+        if flow.namedHost != nil {
+            apply(&flow, now: now)
+        } else if flow.domainHint != nil {
+            guard flow.domainScope == .eligible,
+                  let previous = Prefix.address(previousIP), let current = Prefix.address(flow.ip),
+                  Self.canonical(previous) == Self.canonical(current) else {
+                flow.domainHint = nil
+                return
+            }
+        }
+    }
+
     // A report may arrive much later. Bound the evidence time, not the report time.
     // Reuse only a unique, still-live answer for this app and address.
     func reconcile(_ flow: inout Flow, started: TimeInterval, now: TimeInterval) {
