@@ -109,7 +109,7 @@ struct Dashboard: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Label(model.status, systemImage: model.confirmed ? "shield.fill" : "eye")
                         .foregroundStyle(model.confirmed ? Color.green : .secondary)
-                    Text("Skynet 0.2.2  ·  Apple Silicon").font(.caption).foregroundStyle(.secondary)
+                    Text("Skynet 0.2.3  ·  Apple Silicon").font(.caption).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading).padding()
             }
         } detail: {

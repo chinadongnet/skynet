@@ -316,6 +316,9 @@ final class SkynetFilter: NEFilterDataProvider, NSXPCListenerDelegate, FilterCha
             record.received = UInt64(report.bytesInboundCount)
             record.sent = UInt64(report.bytesOutboundCount)
             record.closed = report.event == .flowClosed
+            // Compare after resolving metadata. A close, zero first report or changed
+            // domain still needs delivery even when byte counts are identical.
+            guard record.needsDelivery(after: self.active[id]) else { return }
             if record.closed { self.pending[id] = nil }
             self.active[id] = record.closed ? nil : record
             self.publish(record)

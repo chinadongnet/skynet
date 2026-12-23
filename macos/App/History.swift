@@ -96,37 +96,62 @@ final class History {
     }
     func record(_ flows: [Flow], now: Date = Date()) throws {
         guard !flows.isEmpty else { return }
-        let stmt = try prepare("INSERT OR REPLACE INTO flows VALUES(?,?,?,?)")
-        defer { sqlite3_finalize(stmt) }
+        // Counter updates must not touch the rowid, UUID or chronological index.
+        let upsert = try prepare("""
+            INSERT INTO flows(id, started, keywords, payload) VALUES(?,?,?,?)
+            ON CONFLICT(id) DO UPDATE SET keywords=excluded.keywords, payload=excluded.payload
+            WHERE flows.started=excluded.started
+            """)
+        defer { sqlite3_finalize(upsert) }
+        let reschedule = try prepare("UPDATE flows SET started=?2, keywords=?3, payload=?4 WHERE id=?1")
+        defer { sqlite3_finalize(reschedule) }
         let encoder = JSONEncoder()
         let cutoff = retention.cutoff(now) ?? .distantPast
         try transaction {
             for f in flows where f.start >= cutoff {
-                sqlite3_reset(stmt)
                 let payload = try encoder.encode(f)
-                guard sqlite3_bind_text(stmt, 1, f.id.uuidString, -1, transient) == SQLITE_OK,
-                      sqlite3_bind_double(stmt, 2, f.start.timeIntervalSince1970) == SQLITE_OK,
-                      sqlite3_bind_text(stmt, 3, f.search.lowercased(), -1, transient) == SQLITE_OK,
-                      payload.withUnsafeBytes({ sqlite3_bind_blob(stmt, 4, $0.baseAddress, Int32($0.count), transient) }) == SQLITE_OK,
-                      sqlite3_step(stmt) == SQLITE_DONE else { throw failure }
+                let id = f.id.uuidString, keywords = f.search.lowercased()
+                func write(_ stmt: OpaquePointer) throws {
+                    sqlite3_reset(stmt)
+                    guard sqlite3_bind_text(stmt, 1, id, -1, transient) == SQLITE_OK,
+                          sqlite3_bind_double(stmt, 2, f.start.timeIntervalSince1970) == SQLITE_OK,
+                          sqlite3_bind_text(stmt, 3, keywords, -1, transient) == SQLITE_OK,
+                          payload.withUnsafeBytes({ sqlite3_bind_blob(stmt, 4, $0.baseAddress, Int32($0.count), transient) }) == SQLITE_OK,
+                          sqlite3_step(stmt) == SQLITE_DONE else { throw failure }
+                }
+                try write(upsert)
+                // The upsert's WHERE clause skips only an ID with a different start.
+                if sqlite3_changes(db) == 0 { try write(reschedule) }
             }
             try expire(now: now)
-            try execute("DELETE FROM flows WHERE rowid IN (SELECT rowid FROM flows ORDER BY started DESC, id DESC LIMIT -1 OFFSET \(Self.limit))")
+            let count = try prepare("SELECT count(*) FROM flows")
+            defer { sqlite3_finalize(count) }
+            guard sqlite3_step(count) == SQLITE_ROW else { throw failure }
+            let overflow = sqlite3_column_int64(count, 0) > Int64(Self.limit)
+            sqlite3_reset(count)
+            if overflow {
+                try execute("DELETE FROM flows WHERE rowid IN (SELECT rowid FROM flows ORDER BY started DESC, id DESC LIMIT -1 OFFSET \(Self.limit))")
+            }
         }
     }
     func find(_ query: String, limit: Int = 500) throws -> [Flow] {
+        try mapRows(query, limit: limit) { $0 }
+    }
+
+    // Decode directly into the requested snapshot. Avoid a second 10k-element Flow array.
+    func mapRows<T>(_ query: String, limit: Int, transform: (Flow) -> T) throws -> [T] {
         let stmt = try prepare("SELECT payload FROM flows WHERE (?1='' OR instr(keywords,?1)>0) ORDER BY started DESC, id DESC LIMIT ?2")
         defer { sqlite3_finalize(stmt) }
         guard sqlite3_bind_text(stmt, 1, query.lowercased(), -1, transient) == SQLITE_OK,
               sqlite3_bind_int(stmt, 2, Int32(min(Self.limit, max(0, limit)))) == SQLITE_OK else { throw failure }
-        var rows = [Flow]()
+        var rows = [T]()
         let decoder = JSONDecoder()
         while true {
             let status = sqlite3_step(stmt)
             if status == SQLITE_DONE { return rows }
             guard status == SQLITE_ROW, let bytes = sqlite3_column_blob(stmt, 0) else { throw failure }
             let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(stmt, 0)))
-            rows.append(try decoder.decode(Flow.self, from: data))
+            rows.append(transform(try decoder.decode(Flow.self, from: data)))
         }
     }
     func clear() throws { try execute("DELETE FROM flows") }
