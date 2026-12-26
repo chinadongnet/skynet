@@ -1,6 +1,6 @@
 # Skynet macOS 开发计划
 
-2026-12-23 更新。目标平台为 Apple Silicon、macOS 15 及以上。集成分支为 `feature/macos-mvp`。详细安装和验收流程见 [MVP 开发与验收](macos-mvp.md)。
+2026-12-26 更新。目标平台为 Apple Silicon、macOS 15 及以上。集成分支为 `feature/macos-mvp`。详细安装和验收流程见 [MVP 开发与验收](macos-mvp.md)。
 
 ## 版本顺序
 
@@ -25,6 +25,26 @@
 | v1.0.0 | 正式发布 | Developer ID 签名、公证、安装、升级、回退及跨版本兼容性验收 |
 
 跨平台规则一致性先通过固定输入比对。共享核心的迁移取决于比对结果。各版以实际验证结果为准。
+
+## v0.2.5 · 构建 17 交接
+
+2026-12-26 的开发分支为 `codex/macos-v0.2.5`，对应 [PR #18](https://github.com/chinadongnet/skynet/pull/18)，目标为 `feature/macos-mvp`。继续前核对 PR 状态。构建 15 已部署观察，构建 16 已签名打包，构建 17 待本机签名和验收。
+
+1. 在该分支核对工作区和远端跟踪状态。更新远端引用后，运行下方检查。构建 17 的功能提交 `f763f1a` 已通过 [Swift 测试和类型检查](https://github.com/chinadongnet/skynet/actions/runs/51290833384)及[版本检查](https://github.com/chinadongnet/skynet/actions/runs/51290834048)。
+2. 在当前工作区按[签名步骤](macos-mvp.md#apple-development-真机调试)生成本地工程。沿用原有开发团队和应用标识，检查主程序和扩展均为构建 17，扩展通信服务名以 `.b17` 结尾。旧目录生成的工程可能仍指向旧源码。
+3. 升级前验证回退包。升级后在扩展观察模式下核对心跳、真实收发、前台 CPU、滚动选中和内存。构建 17 包含构建 16 的实时表格改动，需覆盖相应的[验收项目](macos-release.md)。
+4. 选定相同起止时间运行域名报告和 `--replay`。核对未识别分组合计、记录模式下的覆盖率和回放不一致数。覆盖率目标为可归属连接中严格超过 95%，待实测。
+
+```bash
+git status -sb
+git fetch origin
+git rev-list --left-right --count 'HEAD...@{upstream}'
+python3 scripts/macos/version.py check --base origin/feature/macos-mvp
+bash scripts/macos/test.sh
+bash scripts/macos/build.sh check
+```
+
+`git rev-list` 的两列分别是本地和上游各自独有的提交数。两列均为零表示提交一致，未提交修改另看 `git status`。以上检查不会安装应用或启用系统扩展。
 
 ## v0.1.2 · 域名
 

@@ -1,6 +1,6 @@
 # Skynet for macOS · 开发与验收
 
-当前开发版为 v0.1.5（构建 7），[版本规划](macos-roadmap.md)列出各阶段验收条件。目标为 macOS 15 及以上的 Apple Silicon。基线为 chinadongnet/skynet 的 23c5e8f。所有改动集中在 macos、scripts/macos 和本文档。Windows 的 WFP 驱动、服务和 Tauri 工程保持原样。
+目标为 macOS 15 及以上的 Apple Silicon。当前版本号和构建号见[开发版本](macos-release.md)，各阶段的实机状态和待测项见[开发计划](macos-roadmap.md)。下文的历史验收记录保留当时的构建号。
 
 ## 交付范围
 
