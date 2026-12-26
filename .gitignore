@@ -38,6 +38,9 @@ credentials.txt
 **/MEMORY.DMP
 **/Minidump/
 
+# macOS release tooling
+/scripts/macos/__pycache__/
+
 # Logs and local data
 *.log
 *.tmp

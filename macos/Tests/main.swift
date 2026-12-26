@@ -205,7 +205,8 @@ var viaDNS = target
 names.apply(&viaDNS, now: 3)
 check(viaDNS.domainHint == dnsHint, "DNS provenance")
 names.apply(&viaDNS, now: 32)
-check(viaDNS.domainHint == nil, "expired")
+check(viaDNS.domainHint == inferred.domainHint, "expired DNS falls back to valid system observation")
+check(!Rule(domain: dnsHint.name).matches(viaDNS), "fallback cannot authorize a domain rule")
 names.apply(&directFlow, now: 33)
 var conflict = target
 conflict.domain = "another.example.com"
@@ -215,6 +216,71 @@ check(viaDNS.domainHint == nil, "ambiguous CDN")
 names.remember(app: app, address: address, hint: dnsHint, ttl: 1000, now: 155)
 names.apply(&viaDNS, now: 455)
 check(viaDNS.domainHint == nil, "cap TTL")
+// v0.2.5: same name, independent lifetimes. Inferences never seed the cache.
+do {
+    var cache = DomainCache(limit: 1)
+    var probe = target
+    cache.remember(app: app, address: address, hint: dnsHint, ttl: 10, now: 0)
+    cache.apply(&probe, now: 10)
+    check(probe.domainHint == nil, "DNS-only evidence expires exactly at TTL")
+
+    cache.remember(app: app, address: address, hint: dnsHint, ttl: 30, now: 10)
+    cache.apply(&directFlow, now: 12)
+    cache.apply(&probe, now: 13)
+    check(probe.domainHint == dnsHint, "DNS still preferred after a system name")
+    cache.remember(app: app, address: address, hint: dnsHint, ttl: 1, now: 14)
+    cache.apply(&probe, now: 15)
+    check(probe.domainHint == inferred.domainHint, "reduced DNS TTL leaves the other clock intact")
+    cache.apply(&probe, now: 131)
+    check(probe.domainHint == inferred.domainHint, "independent prior flow survives DNS")
+    cache.apply(&probe, now: 132)
+    check(probe.domainHint == nil, "no TTL refresh from inference")
+
+    cache.apply(&directFlow, now: 200)
+    cache.remember(app: app, address: address, hint: dnsHint, ttl: 200, now: 201)
+    cache.apply(&probe, now: 320)
+    check(probe.domainHint == dnsHint, "longer DNS survives expiry of system name")
+    cache.apply(&probe, now: 401)
+    check(probe.domainHint == nil, "expired prior flow does not reappear")
+}
+do {
+    var cache = DomainCache(limit: 1)
+    var probe = target
+    cache.apply(&directFlow, now: 11)
+    cache.remember(app: app, address: address, hint: dnsHint, ttl: 5, now: 13)
+    cache.reconcile(&probe, started: 10, now: 14)
+    check(probe.domainHint == inferred.domainHint, "DNS outside window cannot mask timely system name")
+    probe = target
+    cache.reconcile(&probe, started: 12, now: 14)
+    check(probe.domainHint == dnsHint, "DNS observation uses its own timestamp")
+    probe = target
+    cache.reconcile(&probe, started: 12, now: 18)
+    check(probe.domainHint == nil, "expired DNS cannot lend its timestamp to earlier evidence")
+    cache.remember(app: app, address: address, hint: dnsHint, ttl: 5, now: 19)
+    cache.reconcile(&probe, started: 12, now: 20)
+    check(probe.domainHint == nil, "DNS after a gap starts a new window")
+    cache.reconcile(&probe, started: 17, now: 20)
+    check(probe.domainHint == dnsHint, "fresh DNS on the two-second boundary")
+    cache.remember(app: app, address: address, hint: DomainHint(name: conflict.domain, origin: .dnsAnswer),
+                   ttl: 1, now: 21)
+    cache.reconcile(&probe, started: 17, now: 22)
+    check(probe.domainHint == nil, "conflict revokes the hint through the longest lifetime")
+    cache.remember(app: app, address: address, hint: dnsHint, ttl: 5, now: 30)
+    cache.apply(&probe, now: 31)
+    check(probe.domainHint == nil, "matching DNS cannot clear a still-ambiguous address")
+    var second = directFlow
+    second.ip = "198.18.0.2"
+    cache.apply(&second, now: 130)
+    second.domain = ""
+    cache.apply(&second, now: 130)
+    check(second.domainHint == nil, "ambiguous key remains bounded and occupies one slot")
+    second.domain = directFlow.domain
+    cache.apply(&second, now: 131)
+    second.domain = ""
+    cache.apply(&second, now: 132)
+    check(second.domainHint == inferred.domainHint, "last deadline releases the slot")
+}
+
 var metrics = DomainCounts()
 metrics.add(snapshot[0])
 check(metrics.total == 0 && metrics.targetReached == nil && DomainCounts.ratio(0,0) == "—", "empty snapshot")
@@ -278,6 +344,74 @@ lateCache = DomainCache()
 lateMiss = target
 lateCache.reconcile(&lateMiss, started: 10, now: 21)
 check(lateMiss.domainHint == nil, "session reset")
+
+// Reports may fill a missing endpoint long after the connection started.
+do {
+    var cache = DomainCache()
+    var probe = target
+    cache.remember(app: app, address: address, hint: dnsHint, ttl: 30, now: 13)
+    cache.endpointChanged(&probe, previousIP: "", now: 16)
+    cache.reconcile(&probe, started: 10, now: 16)
+    check(probe.domainHint == nil, "late endpoint cannot restart the evidence window")
+    cache.endpointChanged(&probe, previousIP: "", now: 16)
+    cache.reconcile(&probe, started: 11, now: 16)
+    check(probe.domainHint == dnsHint, "delayed endpoint accepts timely evidence")
+    probe.port = 8443
+    cache.endpointChanged(&probe, previousIP: target.ip, now: 17)
+    check(probe.domainHint == dnsHint, "port-only update retains valid attribution")
+    probe.ip = "::ffff:198.18.0.1"
+    cache.endpointChanged(&probe, previousIP: target.ip, now: 17)
+    check(probe.domainHint == dnsHint, "mapped alias retains the existing hint")
+    probe.port = 53
+    cache.endpointChanged(&probe, previousIP: target.ip, now: 18)
+    check(probe.domainHint == nil, "service reclassification drops stale hint")
+    probe = target
+    cache.apply(&probe, now: 19)
+    probe.ip = "198.18.0.2"
+    cache.endpointChanged(&probe, previousIP: target.ip, now: 20)
+    check(probe.domainHint == nil, "address change clears the previous hint")
+    probe.domain = "late.example.com"
+    let currentIP = probe.ip
+    cache.endpointChanged(&probe, previousIP: currentIP, now: 21)
+    var subsequent = probe
+    subsequent.domain = ""
+    cache.apply(&subsequent, now: 22)
+    check(subsequent.domainHint == DomainHint(name: probe.domain, origin: .priorFlow),
+          "late direct system name still seeds subsequent connections")
+}
+
+// The historical proxy and port counters can overlap. Each eligible miss gets one group.
+do {
+    var row = target
+    row.port = 3478
+    row.ip = "::ffff:198.19.1.1"
+    check(DomainGap.classify(row) == .proxy, "proxy takes precedence over port")
+    row.app.processOnly = true
+    check(DomainGap.classify(row) == .identity, "untrusted relay cannot seed hints")
+    row.ip = ""
+    check(DomainGap.classify(row) == .endpoint, "missing address precedes missing key")
+    row.ip = "8.8.8.8"
+    row.app = AppID(name: "Example", path: "/Applications/Example", pid: 456)
+    check(DomainGap.classify(row) == .port3478, "PID plus path is eligible for inference")
+    row.app.pid = nil
+    check(DomainGap.classify(row) == .identity, "path alone cannot identify the app")
+    row.app = app
+    row.port = 443
+    check(DomainGap.classify(row) == .tcp, "ordinary TCP miss")
+    row.transport = "UDP"
+    check(DomainGap.classify(row) == .udp, "ordinary UDP miss")
+    row.transport = "other"
+    check(DomainGap.classify(row) == .other, "preserve unknown transport in denominator")
+    row.trialID = UUID()
+    check(DomainGap.classify(row) == nil, "exclude trials")
+    row.trialID = nil
+    row.port = 53
+    let rows = [target, row, inferred, directFlow, snapshot[0]]
+    var counts = DomainCounts()
+    for item in rows { counts.add(item) }
+    let gaps = rows.compactMap { DomainGap.classify($0) }
+    check(gaps == [.proxy] && gaps.count == counts.eligible - counts.known, "unknown groups balance")
+}
 
 // A single IN question, a compressed owner, optional CNAME and AAAA.
 let qname = "api.example.com"

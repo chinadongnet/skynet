@@ -116,10 +116,34 @@ struct DomainCache {
         let app: String
         let address: [UInt8]
     }
+    private struct Evidence {
+        let observed: TimeInterval
+        let expires: TimeInterval
+
+        func usable(at now: TimeInterval, started: TimeInterval?) -> Bool {
+            guard observed <= now, now < expires else { return false }
+            guard let started else { return true }
+            return observed >= started && observed <= started + 2
+        }
+    }
+
+    // Keep both clocks under one key. A conflict retains only the deadline.
     private struct Binding {
-        var hint: DomainHint?
-        var observed: TimeInterval
-        var expires: TimeInterval
+        let name: String?
+        let expires: TimeInterval
+        var dns: Evidence?
+        var prior: Evidence?
+
+        func hint(at now: TimeInterval, started: TimeInterval? = nil) -> DomainHint? {
+            guard let name else { return nil }
+            if let dns, dns.usable(at: now, started: started) {
+                return DomainHint(name: name, origin: .dnsAnswer)
+            }
+            if let prior, prior.usable(at: now, started: started) {
+                return DomainHint(name: name, origin: .priorFlow)
+            }
+            return nil
+        }
     }
     private var entries = [Key: Binding]()
     private let limit: Int
@@ -131,32 +155,60 @@ struct DomainCache {
         return bytes
     }
 
-    private func key(_ app: AppID, _ raw: [UInt8]) -> Key? {
-        let address = Self.canonical(raw)
+    static func applicationKey(_ app: AppID) -> String? {
         guard app.processOnly != true else { return nil }
-        if !app.key.isEmpty { return Key(app: app.key, address: address) }
+        if !app.key.isEmpty { return app.key }
         guard let pid = app.pid, pid > 0, !app.path.isEmpty else { return nil }
-        return Key(app: "process:\(pid):\(app.path)", address: address)
+        return "process:\(pid):\(app.path)"
     }
+
+    private func key(_ app: AppID, _ raw: [UInt8]) -> Key? {
+        guard let identity = Self.applicationKey(app) else { return nil }
+        return Key(app: identity, address: Self.canonical(raw))
+    }
+
     mutating func remember(app: AppID, address: [UInt8], hint: DomainHint,
                            ttl: TimeInterval, now: TimeInterval) {
         guard ttl > 0, Flow.hostname(hint.name) == hint.name, DomainScope.routable(address), let key = key(app, address) else { return }
-        var item = Binding(hint: hint, observed: now, expires: now + min(ttl, 300))
-        if let prior = entries[key], prior.expires > now {
-            if prior.hint?.name != hint.name {
-                item.hint = nil
-                item.expires = max(prior.expires, item.expires)
-            } else if prior.hint?.origin == .dnsAnswer && hint.origin == .priorFlow {
-                return
-            } else if prior.hint?.origin == hint.origin {
-                item.observed = prior.observed
-            }
+        let expiry = now + min(ttl, 300)
+        let existing = entries[key]
+        if let active = existing, active.expires > now, active.name != hint.name {
+            entries[key] = Binding(name: nil, expires: max(active.expires, expiry))
+            return
         }
-        if entries.count >= limit && entries[key] == nil {
+
+        // Only an uninterrupted observation from the same source keeps its start.
+        // A fresh DNS answer may reduce its own TTL without changing prior flows.
+        var dns = existing?.dns.flatMap { $0.expires > now ? $0 : nil }
+        var prior = existing?.prior.flatMap { $0.expires > now ? $0 : nil }
+        switch hint.origin {
+        case .dnsAnswer:
+            dns = Evidence(observed: dns?.observed ?? now, expires: expiry)
+        case .priorFlow:
+            prior = Evidence(observed: prior?.observed ?? now, expires: expiry)
+        }
+        let item = Binding(name: hint.name, expires: max(dns?.expires ?? now, prior?.expires ?? now),
+                           dns: dns, prior: prior)
+        if entries.count >= limit && existing == nil {
             entries = entries.filter { $0.value.expires > now }
             guard entries.count < limit else { return }
         }
         entries[key] = item
+    }
+
+    // An address learned from a later report is not a new connection. Only a
+    // direct name can seed the cache here. Let reconcile check the original clock.
+    mutating func endpointChanged(_ flow: inout Flow, previousIP: String, now: TimeInterval) {
+        if flow.namedHost != nil {
+            apply(&flow, now: now)
+        } else if flow.domainHint != nil {
+            guard flow.domainScope == .eligible,
+                  let previous = Prefix.address(previousIP), let current = Prefix.address(flow.ip),
+                  Self.canonical(previous) == Self.canonical(current) else {
+                flow.domainHint = nil
+                return
+            }
+        }
     }
 
     // A report may arrive much later. Bound the evidence time, not the report time.
@@ -166,12 +218,10 @@ struct DomainCache {
               let address = Prefix.address(flow.ip), let key = key(flow.app, address),
               let item = entries[key], item.expires > now else { return }
         if let previous = flow.domainHint {
-            if previous.name != item.hint?.name { flow.domainHint = nil }
+            if previous.name != item.name { flow.domainHint = nil }
             return
         }
-        guard item.observed >= started, item.observed <= started + 2,
-              item.observed <= now else { return }
-        flow.domainHint = item.hint
+        flow.domainHint = item.hint(at: now, started: started)
     }
 
     mutating func apply(_ flow: inout Flow, now: TimeInterval) {
@@ -182,7 +232,33 @@ struct DomainCache {
             remember(app: flow.app, address: address, hint: DomainHint(name: name, origin: .priorFlow),
                      ttl: 120, now: now)
         } else if let item = entries[key], item.expires > now {
-            flow.domainHint = item.hint
+            flow.domainHint = item.hint(at: now)
+        }
+    }
+}
+
+// Disjoint observations from the retained row, not guesses about why a name is missing.
+// This breakdown runs only in the offline report, outside the live table's refresh path.
+enum DomainGap: String, CaseIterable {
+    case endpoint = "no_address"
+    case identity = "no_app_key"
+    case proxy = "proxy_range"
+    case port3478 = "port_3478"
+    case tcp = "other_tcp"
+    case udp = "other_udp"
+    case other = "other_transport"
+
+    static func classify(_ flow: Flow) -> Self? {
+        guard flow.trialID == nil, flow.domainScope == .eligible,
+              flow.namedHost == nil, flow.domainHint == nil else { return nil }
+        guard Prefix.address(flow.ip) != nil else { return .endpoint }
+        guard DomainCache.applicationKey(flow.app) != nil else { return .identity }
+        if flow.proxyRange { return .proxy }
+        if flow.port == 3478 { return .port3478 }
+        switch flow.transport {
+        case "TCP": return .tcp
+        case "UDP": return .udp
+        default: return .other
         }
     }
 }
